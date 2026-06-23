@@ -1,0 +1,264 @@
+"""End-to-end ensemble pipeline, orchestrated with Prefect.
+
+Steps:
+  1. (optional) verify a CUDA GPU is present for the local models
+  2. run each local model (Ollama) over the input table
+  3. (optional) run a hosted Gemini model
+  4. vote field-by-field, splitting rows into agreements and a review queue
+  5. export the agreed rows to CSV
+
+Run locally without any Prefect server:  ``python pipeline.py --input examples/sample_tickets.csv``
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import subprocess
+import sys
+from datetime import datetime
+from pathlib import Path
+from typing import Callable
+
+from prefect import flow, get_run_logger, task
+from prefect.artifacts import (
+    create_markdown_artifact,
+    create_progress_artifact,
+    update_progress_artifact,
+)
+from prefect.runtime import flow_run as runtime_flow_run
+
+ROOT = Path(__file__).resolve().parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from config import TASK  # noqa: E402
+from ensemble.json_io import save_json  # noqa: E402
+from ensemble.voting import compare  # noqa: E402
+
+MODEL_OUTPUTS_DIR = ROOT / "model_outputs"
+RESULTS_DIR = ROOT / "results"
+
+# Local models to run via Ollama. Override with --models.
+DEFAULT_LOCAL_MODELS = [
+    "qwen2.5:7b-instruct-q4_K_M",
+    "llama3.1:8b-instruct-q4_K_M",
+    "gemma2:9b-instruct-q4_K_M",
+]
+
+_PROGRESS_RE = re.compile(r"(?i)\bprogress:\s*(\d+)\s*/\s*(\d+)\s*\(([\d.]+)%\)")
+
+
+def _run_subprocess(cmd: list[str], on_line: Callable[[str], None], logger) -> None:
+    proc = subprocess.Popen(cmd, text=True, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, bufsize=1, env=os.environ.copy())
+    assert proc.stdout is not None
+    for raw in proc.stdout:
+        line = raw.rstrip("\r\n")
+        if line:
+            logger.info(line)
+            on_line(line)
+    if proc.wait() != 0:
+        raise RuntimeError(f"Command failed: {' '.join(cmd)}")
+
+
+def _parse_progress(line: str) -> float | None:
+    m = _PROGRESS_RE.search(line)
+    return float(m.group(3)) if m else None
+
+
+def check_gpu(min_vram_gb: int = 6, *, warn=None) -> None:
+    """Vendor-aware GPU pre-check (NVIDIA / AMD ROCm / Vulkan).
+
+    - NVIDIA: query total VRAM via ``nvidia-smi`` and enforce ``min_vram_gb``.
+    - AMD / Vulkan: accept if ``rocm-smi``, ``amd-smi`` or ``vulkaninfo`` is
+      present and healthy (on AMD + Windows, Ollama runs on the Vulkan backend).
+    - Otherwise: warn and continue — Ollama detects and uses the GPU on its own.
+      Raises only on a *confirmed* shortfall (an NVIDIA GPU below the VRAM floor).
+
+    Use ``--no-require-gpu`` to skip this guard entirely.
+    """
+    warn = warn or (lambda msg: print(f"[warn] {msg}", file=sys.stderr))
+
+    # NVIDIA: real VRAM check when the tool exists.
+    try:
+        proc = subprocess.run(
+            ["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+            text=True, capture_output=True,
+        )
+        if proc.returncode == 0:
+            mems = [int(x) for x in proc.stdout.split() if x.strip().isdigit()]
+            if mems and max(mems) >= min_vram_gb * 1024:
+                return
+            raise RuntimeError(
+                f"NVIDIA GPU found but needs >= {min_vram_gb} GB VRAM "
+                f"(found {max(mems or [0])} MiB). Use --no-require-gpu to override."
+            )
+    except FileNotFoundError:
+        pass  # no NVIDIA driver — fall through to AMD / generic handling
+
+    # AMD / Vulkan: presence of a working tool is enough (output formats vary).
+    # vulkaninfo returning 0 means a Vulkan-capable device is visible.
+    for tool in (["rocm-smi"], ["amd-smi"], ["vulkaninfo", "--summary"], ["vulkaninfo"]):
+        try:
+            if subprocess.run(tool, text=True, capture_output=True).returncode == 0:
+                return
+        except FileNotFoundError:
+            continue
+
+    # No vendor tool to inspect. Don't block: Ollama still places the model on an
+    # AMD/NVIDIA/Apple GPU if one is present.
+    warn("No GPU tool found (nvidia-smi / rocm-smi / amd-smi / vulkaninfo). "
+         "Skipping the VRAM check — Ollama will use your GPU if it detects one. "
+         "Pass --no-require-gpu to silence this.")
+
+
+@task
+def run_local_model(model: str, input_path: str, output_dir: str,
+                    progress_id, start: float, end: float) -> str:
+    logger = get_run_logger()
+    cmd = [sys.executable, str(ROOT / "runners" / "ollama_runner.py"),
+           "--input", input_path, "--model", model, "--output", output_dir]
+
+    def on_line(line: str) -> None:
+        pct = _parse_progress(line)
+        if pct is not None and progress_id is not None:
+            update_progress_artifact(progress_id, progress=start + (end - start) * pct / 100,
+                                     description=f"{model}: {pct:.0f}%")
+
+    _run_subprocess(cmd, on_line, logger)
+    return str(sorted((Path(output_dir)).glob(f"{model.split(':')[0]}-*.json"),
+                      key=lambda p: p.stat().st_mtime)[-1])
+
+
+@task
+def run_gemini(model: str, input_path: str, output_dir: str,
+               progress_id, start: float, end: float) -> str:
+    logger = get_run_logger()
+    cmd = [sys.executable, str(ROOT / "runners" / "gemini_runner.py"),
+           "--input", input_path, "--model", model, "--output", output_dir,
+           "--output-basename", "gemini"]
+
+    def on_line(line: str) -> None:
+        pct = _parse_progress(line)
+        if pct is not None and progress_id is not None:
+            update_progress_artifact(progress_id, progress=start + (end - start) * pct / 100,
+                                     description=f"gemini: {pct:.0f}%")
+
+    _run_subprocess(cmd, on_line, logger)
+    return str(sorted(Path(output_dir).glob("gemini-*.json"),
+                      key=lambda p: p.stat().st_mtime)[-1])
+
+
+def export_agreements_csv(agreements: list[dict], out_path: Path) -> Path:
+    import pandas as pd
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    rows = []
+    for rec in agreements:
+        flat = {TASK.columns.id: rec.get(TASK.columns.id, "")}
+        flat.update(rec.get("agreed_values", {}))
+        for key in (*TASK.columns.preserve, *(f.name for f in TASK.carry_fields)):
+            flat[key] = rec.get(key, "")
+        rows.append(flat)
+    pd.DataFrame(rows).to_csv(out_path, index=False)
+    return out_path
+
+
+@flow(name="llm-ensemble")
+def ensemble_workflow(
+    input_path: str,
+    *,
+    local_models: list[str] | None = None,
+    use_gemini: bool = False,
+    gemini_model: str | None = None,
+    require_gpu: bool = True,
+) -> dict:
+    logger = get_run_logger()
+    local_models = local_models or DEFAULT_LOCAL_MODELS
+    MODEL_OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+
+    progress_id = create_progress_artifact(
+        progress=0.0, key=f"progress-{runtime_flow_run.id or 'local'}",
+        description="Pipeline started.",
+    )
+
+    if require_gpu:
+        check_gpu(warn=logger.warning)
+    update_progress_artifact(progress_id, progress=5.0, description="GPU check complete.")
+
+    runs = [{"kind": "ollama", "model": m} for m in local_models]
+    if use_gemini:
+        runs.append({"kind": "gemini", "model": gemini_model or os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite")})
+
+    model_files: list[str] = []
+    budget_start, budget_end = 5.0, 90.0
+    segment = (budget_end - budget_start) / len(runs)
+    for i, r in enumerate(runs):
+        seg_start = budget_start + i * segment
+        seg_end = seg_start + segment
+        if r["kind"] == "ollama":
+            path = run_local_model(r["model"], input_path, str(MODEL_OUTPUTS_DIR),
+                                   progress_id, seg_start, seg_end)
+        else:
+            path = run_gemini(r["model"], input_path, str(MODEL_OUTPUTS_DIR),
+                              progress_id, seg_start, seg_end)
+        model_files.append(path)
+        logger.info(f"{r['model']} -> {path}")
+
+    agreements, review_queue = compare(TASK, model_files, majority_when_odd=True)
+    now = datetime.now()
+    agreements_path = RESULTS_DIR / f"agreements-{now.day}-{now.month}.json"
+    review_path = RESULTS_DIR / f"review_queue-{now.day}-{now.month}.json"
+    save_json(agreements, agreements_path)
+    save_json(review_queue, review_path)
+    update_progress_artifact(progress_id, progress=95.0, description="Voting complete.")
+
+    csv_path = export_agreements_csv(agreements, RESULTS_DIR / f"agreements-{now.day}-{now.month}.csv")
+    update_progress_artifact(progress_id, progress=100.0, description="Done.")
+
+    create_markdown_artifact(
+        markdown=(
+            "## Ensemble run summary\n\n"
+            f"- Models: **{len(model_files)}**\n"
+            f"- Agreements: **{len(agreements)}**\n"
+            f"- Review queue: **{len(review_queue)}**\n"
+        ),
+        key=f"summary-{runtime_flow_run.id or 'local'}",
+        description="Agreement vs. review-queue counts.",
+    )
+
+    return {
+        "input": input_path,
+        "model_outputs": model_files,
+        "agreements": str(agreements_path),
+        "review_queue": str(review_path),
+        "agreements_csv": str(csv_path),
+        "agreement_count": len(agreements),
+        "review_count": len(review_queue),
+    }
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Run the LLM ensemble pipeline.")
+    ap.add_argument("--input", required=True, help="Path to the input .csv/.xlsx file")
+    ap.add_argument("--models", nargs="+", default=None, help="Override the local Ollama models")
+    ap.add_argument("--use-gemini", action="store_true", help="Also run a hosted Gemini model")
+    ap.add_argument("--gemini-model", default=None)
+    ap.add_argument("--no-require-gpu", action="store_true", help="Skip the GPU check")
+    args = ap.parse_args()
+
+    result = ensemble_workflow(
+        args.input,
+        local_models=args.models,
+        use_gemini=args.use_gemini,
+        gemini_model=args.gemini_model,
+        require_gpu=not args.no_require_gpu,
+    )
+    print(result)
+
+
+if __name__ == "__main__":
+    main()

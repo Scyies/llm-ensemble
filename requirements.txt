@@ -1,0 +1,16 @@
+# Core
+pandas>=2.0
+openpyxl>=3.1
+prefect>=3.0
+
+# Local models (Ollama Python client)
+ollama>=0.3
+
+# Hosted model (optional — only needed for --use-gemini)
+google-generativeai>=0.8
+
+# Benchmark download (optional — only for scripts/fetch_dataset.py)
+# datasets>=2.0
+
+# Faster Excel writing (optional)
+# xlsxwriter>=3.1

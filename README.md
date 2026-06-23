@@ -1,0 +1,263 @@
+# LLM Ensemble
+
+<!-- Replace <owner> with your GitHub username once pushed. -->
+![CI](https://github.com/<owner>/llm-ensemble/actions/workflows/ci.yml/badge.svg)
+![Python](https://img.shields.io/badge/python-3.10%2B-blue)
+![License: MIT](https://img.shields.io/badge/license-MIT-green)
+
+A production-shaped **multi-model LLM ensemble** for text classification. Several
+models classify each row independently, the ensemble **votes** field-by-field,
+and only rows where the models **agree** are auto-accepted — everything else is
+routed to a **human review queue**. Orchestrated with [Prefect](https://www.prefect.io/).
+
+It mixes **local models** (via [Ollama](https://ollama.com/)) with an optional
+**hosted model** (Google Gemini), so you get the cost/privacy of local inference
+with the option to add a stronger model as a tie-breaker.
+
+> The default task is **[AG News](https://huggingface.co/datasets/fancyzhx/ag_news) topic
+> classification** (a standard 4-class benchmark), but the engine is
+> task-agnostic — point it at your own data and edit one config file.
+
+> **About this project.** This is a public, self-contained reference
+> implementation of a multi-LLM ensemble pattern I designed and deployed in
+> production for high-volume document classification in a regulated,
+> privacy-sensitive domain — where **100% local inference** (no data leaving the
+> environment) was a hard requirement. To keep it shareable it runs on a public
+> benchmark with synthetic example data, and contains **no proprietary data or
+> business logic**. The production system's real-world impact is summarized on my
+> résumé; this repo is about the architecture and engineering behind it.
+
+---
+
+## Why an ensemble?
+
+A single mid-size model is cheap but noisy. Running three of them and keeping
+only the answers they agree on turns "one unreliable model" into a
+**precision-first pipeline with a built-in confidence signal**: agreement =
+high confidence (ship it), disagreement = low confidence (a human looks at it).
+
+```
+                ┌─────────────┐
+   input.csv ──▶│  Model A    │──┐
+                └─────────────┘  │
+                ┌─────────────┐  │   ┌────────────┐   agree ──▶ agreements.csv
+            ──▶ │  Model B    │──┼──▶│   Voting   │
+                └─────────────┘  │   └────────────┘   disagree ─▶ review_queue.json
+                ┌─────────────┐  │
+            ──▶ │  Model C    │──┘
+                └─────────────┘
+```
+
+---
+
+## Features
+
+- **Pluggable models** — any Ollama model locally, plus optional Gemini. Swap or add models in one list.
+- **Field-by-field voting** — unanimous by default, strict majority when the model count is odd.
+- **Human-in-the-loop** — disagreements and model errors land in a review queue instead of being silently guessed.
+- **Resilient JSON parsing** — handles fenced code blocks, trailing commas, and chatty models that wrap JSON in prose.
+- **Config-driven** — the task (columns, labels, allowed values, prompt) lives in [`config.py`](config.py); the engine never hard-codes a domain.
+- **Prefect orchestration** — progress artifacts, a run summary, and a dashboard, with no server required for local runs.
+- **CSV or Excel** input, header-tolerant (case/accent-insensitive column matching).
+
+---
+
+## Project layout
+
+```
+config.py                 # task SCHEMA: columns + fields + allowed values
+prompts.py                # task PROMPTS: system + instruction, per model
+pipeline.py               # Prefect flow: run models → vote → export
+evaluate.py               # benchmark models / prompts against a golden set
+ensemble/
+  tabular_io.py           # CSV/Excel loading + header resolution
+  json_io.py              # resilient JSON extraction + persistence
+  preprocess.py           # light, domain-neutral text cleanup
+  validation.py           # normalize + validate model output vs schema
+  voting.py               # generic per-field majority voting
+runners/
+  ollama_runner.py        # local inference
+  gemini_runner.py        # hosted inference (optional)
+evaluation/
+  golden.py / metrics.py / store.py / chart.py
+  golden_set.csv          # labeled reference set (small, offline)
+scripts/fetch_dataset.py  # download the full AG News benchmark from Hugging Face
+examples/sample_news.csv
+tests/                    # voting, parsing, metrics, prompts (no model needed)
+```
+
+---
+
+## Quickstart
+
+```bash
+pip install -r requirements.txt
+
+# Pull the local models you want (examples)
+ollama pull qwen2.5:7b-instruct-q4_K_M
+ollama pull llama3.1:8b-instruct-q4_K_M
+ollama pull gemma2:9b-instruct-q4_K_M
+
+# Run the whole pipeline on the bundled example
+python pipeline.py --input examples/sample_news.csv
+```
+
+GPUs are auto-detected across vendors — **NVIDIA** (CUDA), **AMD** (ROCm or the
+Vulkan backend, the usual path on Windows), and **Apple** (Metal). No GPU? Add
+`--no-require-gpu` (small models run on CPU, just slower).
+
+Want the Gemini tie-breaker too? Copy `.env.example` to `.env`, set
+`GEMINI_API_KEY`, then:
+
+```bash
+python pipeline.py --input examples/sample_news.csv --use-gemini
+```
+
+Outputs land in `results/`:
+- `agreements-<d>-<m>.json` / `.csv` — auto-accepted rows
+- `review_queue-<d>-<m>.json` — rows needing a human, with each model's answer
+
+### Prefect dashboard (optional)
+
+```bash
+prefect server start          # then open http://127.0.0.1:4200
+```
+
+### Run a single model
+
+```bash
+python runners/ollama_runner.py --input examples/sample_news.csv --model qwen2.5:7b-instruct-q4_K_M
+python runners/gemini_runner.py --input examples/sample_news.csv
+```
+
+---
+
+## Adapt it to your task
+
+The task **schema** lives in [`config.py`](config.py): your columns, the fields
+the models must return, which fields are **voted** vs. carried, and the allowed
+values. (Wording lives separately in [`prompts.py`](prompts.py) — see below.)
+
+```python
+TASK = TaskConfig(
+    name="my_task",
+    description="...",
+    columns=ColumnConfig(text="text", id="id", preserve=("source",)),
+    fields=(
+        FieldSpec("label", allowed=("A", "B", "C"), vote=True),
+        FieldSpec("rationale", vote=False),  # carried, not voted
+    ),
+)
+```
+
+The runners, voting, evaluation, and pipeline pick this up automatically — no
+other changes needed. The default prompt regenerates itself from this schema.
+
+---
+
+## Prompts (per model)
+
+Prompts live in [`prompts.py`](prompts.py), separate from the schema. The
+**default** instruction is generated from your field config, so it always lists
+the right keys and allowed values:
+
+```text
+Rules:
+1. `topic` must be one of: WORLD, SPORTS, BUSINESS, SCI_TECH.
+2. Return ONLY a JSON object with exactly these keys: topic.
+...
+```
+
+Smaller, non-English, or reasoning models often need different phrasing. Give
+any model its own **system + instruction** via the registry — keyed by full tag
+or base name:
+
+```python
+MODEL_PROMPTS = {
+    "gemma2": PromptSpec(
+        system="You are a classification assistant. Output only JSON, no prose.",
+        instruction=auto_instruction(TASK) + "\n\nReturn a single line of JSON.",
+    ),
+}
+```
+
+Each prompt has a stable `hash()`; the evaluation harness records it so you can
+tell which wording produced which scores.
+
+---
+
+## Evaluation (golden set)
+
+Benchmark new models and prompt changes against a fixed, labeled set so changes
+are measured, not guessed. A small offline golden set is committed
+([`evaluation/golden_set.csv`](evaluation/golden_set.csv)); for real numbers,
+pull the full AG News benchmark first:
+
+```bash
+pip install datasets
+python scripts/fetch_dataset.py --n 200      # writes evaluation/golden_set.csv
+```
+
+```bash
+# Score a single model against the golden set
+python evaluate.py --model qwen2.5:7b-instruct-q4_K_M
+
+# Tag a prompt experiment so it shows up labeled in the leaderboard
+python evaluate.py --model qwen2.5:7b-instruct-q4_K_M --label "v2-stricter-prompt"
+
+# Score the whole ensemble: coverage (auto-accept rate) + precision on agreed rows
+python evaluate.py --ensemble --models qwen2.5:7b-instruct-q4_K_M llama3.1:8b-instruct-q4_K_M
+
+# Print the accumulated leaderboard
+python evaluate.py --show-leaderboard
+```
+
+**Single-model** report: per-field accuracy + exact-match + error count.
+**Ensemble** report: coverage, agreed-accuracy (precision when models agree),
+and review-rate — the numbers that matter for a precision-first pipeline.
+
+Every run is written to `eval_results/` and appended to a markdown leaderboard
+plus an SVG chart. Full per-row detail (`eval_results/runs/`) is kept locally for
+debugging; the leaderboard is committed so the history stays visible.
+
+---
+
+## Results
+
+> ℹ️ **Illustrative — regenerate on your machine.** These figures are a sample
+> of the output format, not a benchmark claim. Run the commands above with your
+> models to populate real numbers, then commit `eval_results/leaderboard.md` and
+> `leaderboard.svg`.
+
+| kind | model | n | exact_match | coverage | agreed_accuracy | review_rate |
+| --- | --- | --- | --- | --- | --- | --- |
+| single | qwen2.5 | 200 | 0.86 | — | — | — |
+| single | llama3.1 | 200 | 0.82 | — | — | — |
+| **ensemble** | qwen2.5 + llama3.1 + gemma2 | 200 | — | **0.78** | **0.96** | **0.22** |
+
+The ensemble row is the headline: the models **agreed on 78%** of rows
+(coverage) and were **96% accurate** when they did (agreed-accuracy), leaving
+just **22%** for a human — higher precision than any single model, with an
+explicit, measured review pile.
+
+![Leaderboard chart](docs/leaderboard_example.svg)
+
+---
+
+## Tests & CI
+
+```bash
+pip install -e ".[dev]"   # pytest + ruff + mypy
+pytest
+ruff check .
+```
+
+The tests cover the voting logic (unanimous / majority / disagreement / errors),
+the resilient JSON parser, the evaluation metrics, and prompt resolution — no
+model or network required. They run on every push via [GitHub Actions](.github/workflows/ci.yml).
+
+---
+
+## License
+
+[MIT](LICENSE)

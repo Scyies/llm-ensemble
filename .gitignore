@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+
+# Secrets
+.env
+
+# Runtime data (don't commit inputs/outputs)
+input/
+model_outputs/
+results/
+debug/
+*.xlsx
+*.xls
+*.xlsm
+
+# Evaluation: keep the leaderboard, drop bulky per-run detail and scratch predictions
+eval_results/runs/
+eval_results/_predictions/
+
+# Keep the example/golden data tracked
+!examples/*.csv
+!evaluation/*.csv
+
+# Prefect
+.prefect/
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

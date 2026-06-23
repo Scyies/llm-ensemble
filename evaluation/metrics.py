@@ -1,0 +1,112 @@
+"""Score predictions against a golden set.
+
+All comparisons go through ``normalize_field`` so casing/accents and allowed-value
+aliasing are handled the same way the voting stage handles them.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from config import TaskConfig
+from ensemble.validation import normalize_field
+
+
+def _correct(task: TaskConfig, field: str, expected: Any, predicted: Any) -> bool:
+    exp = normalize_field(task, field, expected)
+    got = normalize_field(task, field, predicted)
+    return exp != "" and exp == got
+
+
+def score_predictions(
+    task: TaskConfig,
+    predictions: list[dict[str, Any]],
+    golden: dict[str, dict[str, str]],
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Score one model's predictions. Returns (summary_metrics, per_row_detail)."""
+    id_key = task.columns.id
+    fields = [f.name for f in task.vote_fields]
+    by_id = {str(p.get(id_key, "")).strip(): p for p in predictions if isinstance(p, dict)}
+
+    per_field = {f: {"correct": 0, "total": 0} for f in fields}
+    exact_correct = 0
+    errors = 0
+    rows: list[dict[str, Any]] = []
+
+    for rid, expected in golden.items():
+        pred = by_id.get(rid)
+        has_error = pred is None or (isinstance(pred, dict) and "error" in pred)
+        if has_error:
+            errors += 1
+        correctness = {}
+        all_ok = True
+        for field in fields:
+            ok = (not has_error) and _correct(task, field, expected.get(field), (pred or {}).get(field))
+            correctness[field] = ok
+            per_field[field]["total"] += 1
+            per_field[field]["correct"] += int(ok)
+            all_ok = all_ok and ok
+        exact_correct += int(all_ok)
+        rows.append({
+            "id": rid,
+            "expected": expected,
+            "predicted": {f: (pred or {}).get(f, "") for f in fields},
+            "correct": correctness,
+            "error": bool(has_error),
+        })
+
+    n = len(golden)
+    summary = {
+        "n": n,
+        "errors": errors,
+        "per_field": {
+            f: {**c, "accuracy": _ratio(c["correct"], c["total"])}
+            for f, c in per_field.items()
+        },
+        "exact_match": {"correct": exact_correct, "total": n, "accuracy": _ratio(exact_correct, n)},
+    }
+    return summary, rows
+
+
+def score_ensemble(
+    task: TaskConfig,
+    agreements: list[dict[str, Any]],
+    review_queue: list[dict[str, Any]],
+    golden: dict[str, dict[str, str]],
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Score the ensemble: coverage (auto-accept rate) and precision on agreed rows.
+
+    This is the metric that matters for a precision-first pipeline: how often do
+    the models agree (coverage), and when they do, how often are they right
+    (agreed_accuracy)?
+    """
+    id_key = task.columns.id
+    fields = [f.name for f in task.vote_fields]
+    n = len(golden)
+
+    agreed_correct = 0
+    rows: list[dict[str, Any]] = []
+    for rec in agreements:
+        rid = str(rec.get(id_key, "")).strip()
+        expected = golden.get(rid)
+        if expected is None:
+            continue
+        agreed = rec.get("agreed_values", {})
+        ok = all(_correct(task, f, expected.get(f), agreed.get(f)) for f in fields)
+        agreed_correct += int(ok)
+        rows.append({"id": rid, "expected": expected, "agreed": agreed, "correct": ok})
+
+    n_agreed = len(agreements)
+    summary = {
+        "n": n,
+        "agreed": n_agreed,
+        "review": len(review_queue),
+        "coverage": _ratio(n_agreed, n),
+        "review_rate": _ratio(len(review_queue), n),
+        "agreed_accuracy": _ratio(agreed_correct, n_agreed),
+    }
+    return summary, rows
+
+
+def _ratio(num: int, den: int) -> float:
+    return round(num / den, 4) if den else 0.0
