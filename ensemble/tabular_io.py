@@ -55,6 +55,7 @@ def truncate(text: str, keep_start: int | None, keep_end: int | None, ellipsis: 
         return text[:keep_start]
     if keep_start is None and keep_end is not None:
         return text[-keep_end:] if keep_end <= length else text
+    assert keep_start is not None and keep_end is not None
     if length <= keep_start + keep_end:
         return text
     left = text[:keep_start] if keep_start > 0 else ""

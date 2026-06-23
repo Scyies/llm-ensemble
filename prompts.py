@@ -6,8 +6,8 @@ Two things live here:
   is generated from the task schema in ``config.py`` so the wording and the
   allowed values never drift apart.
 * ``MODEL_PROMPTS`` — per-model overrides. Some models (smaller, non-English,
-  or reasoning models) need different phrasing. Key by the full Ollama tag
-  (``"qwen2.5:7b-instruct-q4_K_M"``) or the base name (``"qwen2.5"``).
+  or reasoning models) need different phrasing. Key by the configured model
+  name from ``models.py`` (for example ``"qwen2.5"``).
 
 Edit this file to tune prompts; the evaluation harness records a hash of the
 resolved prompt so you can tell which wording produced which scores.

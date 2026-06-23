@@ -1,7 +1,7 @@
 """Run a hosted Google Gemini model over every row of the input table.
 
-Mirrors the Ollama runner's output schema so the voting stage can treat local
-and hosted models identically. Reads the API key from ``GEMINI_API_KEY`` /
+Mirrors the local runner's output schema so the voting stage can treat local and
+hosted models identically. Reads the API key from ``GEMINI_API_KEY`` /
 ``GOOGLE_API_KEY`` (or a ``.env`` file at the project root).
 """
 

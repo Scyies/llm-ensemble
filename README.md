@@ -1,7 +1,6 @@
 # LLM Ensemble
 
-<!-- Replace <owner> with your GitHub username once pushed. -->
-![CI](https://github.com/<owner>/llm-ensemble/actions/workflows/ci.yml/badge.svg)
+![CI](https://github.com/Scyies/llm-ensemble/actions/workflows/ci.yml/badge.svg)
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 
@@ -10,9 +9,9 @@ models classify each row independently, the ensemble **votes** field-by-field,
 and only rows where the models **agree** are auto-accepted — everything else is
 routed to a **human review queue**. Orchestrated with [Prefect](https://www.prefect.io/).
 
-It mixes **local models** (via [Ollama](https://ollama.com/)) with an optional
-**hosted model** (Google Gemini), so you get the cost/privacy of local inference
-with the option to add a stronger model as a tie-breaker.
+It mixes **local models** (served by [llama.cpp](https://github.com/ggml-org/llama.cpp))
+with an optional **hosted model** (Google Gemini), so you get the cost/privacy
+of local inference with the option to add a stronger model as a tie-breaker.
 
 > The default task is **[AG News](https://huggingface.co/datasets/fancyzhx/ag_news) topic
 > classification** (a standard 4-class benchmark), but the engine is
@@ -52,7 +51,7 @@ high confidence (ship it), disagreement = low confidence (a human looks at it).
 
 ## Features
 
-- **Pluggable models** — any Ollama model locally, plus optional Gemini. Swap or add models in one list.
+- **Pluggable models** — local llama.cpp endpoints from [`models.py`](models.py), plus optional Gemini.
 - **Field-by-field voting** — unanimous by default, strict majority when the model count is odd.
 - **Human-in-the-loop** — disagreements and model errors land in a review queue instead of being silently guessed.
 - **Resilient JSON parsing** — handles fenced code blocks, trailing commas, and chatty models that wrap JSON in prose.
@@ -66,6 +65,7 @@ high confidence (ship it), disagreement = low confidence (a human looks at it).
 
 ```
 config.py                 # task SCHEMA: columns + fields + allowed values
+models.py                 # local llama.cpp model endpoint config
 prompts.py                # task PROMPTS: system + instruction, per model
 pipeline.py               # Prefect flow: run models → vote → export
 evaluate.py               # benchmark models / prompts against a golden set
@@ -76,13 +76,14 @@ ensemble/
   validation.py           # normalize + validate model output vs schema
   voting.py               # generic per-field majority voting
 runners/
-  ollama_runner.py        # local inference
+  llamacpp_runner.py      # local inference via llama.cpp
   gemini_runner.py        # hosted inference (optional)
 evaluation/
-  golden.py / metrics.py / store.py / chart.py
+  golden.py / metrics.py / store.py
   golden_set.csv          # labeled reference set (small, offline)
 scripts/fetch_dataset.py  # download the full AG News benchmark from Hugging Face
 examples/sample_news.csv
+Dockerfile / docker-compose.yml   # containerized orchestrator (talks to host llama.cpp)
 tests/                    # voting, parsing, metrics, prompts (no model needed)
 ```
 
@@ -90,21 +91,29 @@ tests/                    # voting, parsing, metrics, prompts (no model needed)
 
 ## Quickstart
 
-```bash
+```powershell
 pip install -r requirements.txt
 
-# Pull the local models you want (examples)
-ollama pull qwen2.5:7b-instruct-q4_K_M
-ollama pull llama3.1:8b-instruct-q4_K_M
-ollama pull gemma2:9b-instruct-q4_K_M
+# Start the llama.cpp servers for the configured local models.
+# Replace paths with the GGUF files you want to benchmark.
+llama-server -m models/qwen2.5-7b-instruct-q4_K_M.gguf --port 8081
+llama-server -m models/llama3.1-8b-instruct-q4_K_M.gguf --port 8082
+llama-server -m models/gemma2-9b-instruct-q4_K_M.gguf --port 8083
+
+# Point the model config at those servers.
+# You can also copy .env.example to .env and edit the LLAMACPP_* values there.
+$env:LLAMACPP_QWEN_BASE_URL = "http://127.0.0.1:8081"
+$env:LLAMACPP_LLAMA31_BASE_URL = "http://127.0.0.1:8082"
+$env:LLAMACPP_GEMMA2_BASE_URL = "http://127.0.0.1:8083"
 
 # Run the whole pipeline on the bundled example
 python pipeline.py --input examples/sample_news.csv
 ```
 
 GPUs are auto-detected across vendors — **NVIDIA** (CUDA), **AMD** (ROCm or the
-Vulkan backend, the usual path on Windows), and **Apple** (Metal). No GPU? Add
-`--no-require-gpu` (small models run on CPU, just slower).
+Vulkan backend, the usual path on Windows), and **Apple** (Metal). Start
+`llama-server` with the GPU/offload flags appropriate for your machine. No GPU?
+Add `--no-require-gpu` (small models run on CPU, just slower).
 
 Want the Gemini tie-breaker too? Copy `.env.example` to `.env`, set
 `GEMINI_API_KEY`, then:
@@ -126,9 +135,50 @@ prefect server start          # then open http://127.0.0.1:4200
 ### Run a single model
 
 ```bash
-python runners/ollama_runner.py --input examples/sample_news.csv --model qwen2.5:7b-instruct-q4_K_M
+python runners/llamacpp_runner.py --input examples/sample_news.csv --model qwen2.5
 python runners/gemini_runner.py --input examples/sample_news.csv
 ```
+
+### Local model config
+
+Local ensemble members are configured in [`models.py`](models.py). Each entry
+has a logical name (`qwen2.5`), the `model` value sent to llama.cpp's
+OpenAI-compatible API, an output basename, and an endpoint env var. To add a
+new local model, add a `LlamaCppModelConfig`, include its name in
+`DEFAULT_LOCAL_MODEL_NAMES`, and point its `LLAMACPP_*_BASE_URL` at a running
+`llama-server`.
+
+---
+
+## Docker
+
+The container runs the **orchestrator only** and calls llama.cpp servers over
+HTTP — so it stays small and CPU-only, while the GPU work stays with
+`llama-server` on the host.
+
+```bash
+# 1. llama.cpp servers run on the host (keeps native GPU access)
+llama-server -m models/qwen2.5-7b-instruct-q4_K_M.gguf --port 8081
+
+# 2. Build + run the orchestrator; it reaches host llama.cpp via host.docker.internal
+docker compose run --rm ensemble
+# ...or any other entrypoint:
+docker compose run --rm ensemble evaluate.py --show-leaderboard
+```
+
+Plain Docker without compose:
+
+```bash
+docker build -t llm-ensemble .
+docker run --rm --add-host=host.docker.internal:host-gateway \
+  -e LLAMACPP_BASE_URL=http://host.docker.internal:8080 \
+  -v "$PWD/results:/app/results" \
+  llm-ensemble pipeline.py --input examples/sample_news.csv --no-require-gpu
+```
+
+`--no-require-gpu` is used inside the container because the GPU check tools live
+on the host, not in the image — the actual inference still runs on the host
+GPU via `llama-server`.
 
 ---
 
@@ -169,8 +219,8 @@ Rules:
 ```
 
 Smaller, non-English, or reasoning models often need different phrasing. Give
-any model its own **system + instruction** via the registry — keyed by full tag
-or base name:
+any model its own **system + instruction** via the registry — keyed by the
+configured model name:
 
 ```python
 MODEL_PROMPTS = {
@@ -200,13 +250,13 @@ python scripts/fetch_dataset.py --n 200      # writes evaluation/golden_set.csv
 
 ```bash
 # Score a single model against the golden set
-python evaluate.py --model qwen2.5:7b-instruct-q4_K_M
+python evaluate.py --model qwen2.5
 
 # Tag a prompt experiment so it shows up labeled in the leaderboard
-python evaluate.py --model qwen2.5:7b-instruct-q4_K_M --label "v2-stricter-prompt"
+python evaluate.py --model qwen2.5 --label "v2-stricter-prompt"
 
 # Score the whole ensemble: coverage (auto-accept rate) + precision on agreed rows
-python evaluate.py --ensemble --models qwen2.5:7b-instruct-q4_K_M llama3.1:8b-instruct-q4_K_M
+python evaluate.py --ensemble --models qwen2.5 llama3.1
 
 # Print the accumulated leaderboard
 python evaluate.py --show-leaderboard
@@ -216,9 +266,8 @@ python evaluate.py --show-leaderboard
 **Ensemble** report: coverage, agreed-accuracy (precision when models agree),
 and review-rate — the numbers that matter for a precision-first pipeline.
 
-Every run is written to `eval_results/` and appended to a markdown leaderboard
-plus an SVG chart. Full per-row detail (`eval_results/runs/`) is kept locally for
-debugging; the leaderboard is committed so the history stays visible.
+Every run is written to `eval_results/` and appended to a markdown leaderboard.
+Full per-row detail (`eval_results/runs/`) is kept locally for debugging.
 
 ---
 
@@ -226,8 +275,7 @@ debugging; the leaderboard is committed so the history stays visible.
 
 > ℹ️ **Illustrative — regenerate on your machine.** These figures are a sample
 > of the output format, not a benchmark claim. Run the commands above with your
-> models to populate real numbers, then commit `eval_results/leaderboard.md` and
-> `leaderboard.svg`.
+> models to populate real numbers, then commit `eval_results/leaderboard.md`.
 
 | kind | model | n | exact_match | coverage | agreed_accuracy | review_rate |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -240,8 +288,6 @@ The ensemble row is the headline: the models **agreed on 78%** of rows
 just **22%** for a human — higher precision than any single model, with an
 explicit, measured review pile.
 
-![Leaderboard chart](docs/leaderboard_example.svg)
-
 ---
 
 ## Tests & CI
@@ -250,6 +296,7 @@ explicit, measured review pile.
 pip install -e ".[dev]"   # pytest + ruff + mypy
 pytest
 ruff check .
+mypy config.py prompts.py pipeline.py evaluate.py ensemble runners evaluation tests
 ```
 
 The tests cover the voting logic (unanimous / majority / disagreement / errors),

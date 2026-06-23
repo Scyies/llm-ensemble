@@ -10,6 +10,7 @@ agreement; anything else goes to the human review queue.
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -51,7 +52,7 @@ def _resolve_consensus(
 
 def compare(
     task: TaskConfig,
-    model_files: list[str | Path],
+    model_files: Sequence[str | Path],
     *,
     majority_when_odd: bool = True,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:

@@ -4,12 +4,12 @@ Examples
 --------
 Single model::
 
-    python evaluate.py --model qwen2.5:7b-instruct-q4_K_M
-    python evaluate.py --model qwen2.5:7b-instruct-q4_K_M --label "v2-stricter-prompt"
+    python evaluate.py --model qwen2.5
+    python evaluate.py --model qwen2.5 --label "v2-stricter-prompt"
 
 Ensemble (coverage + precision on agreed rows)::
 
-    python evaluate.py --ensemble --models qwen2.5:7b-instruct-q4_K_M llama3.1:8b-instruct-q4_K_M
+    python evaluate.py --ensemble --models qwen2.5 llama3.1
 
 Show the accumulated leaderboard::
 
@@ -33,7 +33,6 @@ if str(ROOT) not in sys.path:
 from config import TASK  # noqa: E402
 from ensemble.json_io import load_json  # noqa: E402
 from ensemble.voting import compare  # noqa: E402
-from evaluation.chart import render_chart  # noqa: E402
 from evaluation.golden import load_golden  # noqa: E402
 from evaluation.metrics import score_ensemble, score_predictions  # noqa: E402
 from evaluation.store import render_leaderboard, save_run  # noqa: E402
@@ -43,10 +42,10 @@ DEFAULT_GOLDEN = ROOT / "evaluation" / "golden_set.csv"
 PRED_DIR = ROOT / "eval_results" / "_predictions"
 
 
-def _run_ollama(model: str, golden_path: Path) -> Path:
-    from runners import ollama_runner
+def _run_llamacpp(model: str, golden_path: Path) -> Path:
+    from runners import llamacpp_runner
 
-    return ollama_runner.run(model, golden_path, PRED_DIR, retry=True)
+    return llamacpp_runner.run(model, golden_path, PRED_DIR, retry=True)
 
 
 def _run_gemini(model: str, golden_path: Path) -> Path:
@@ -59,7 +58,7 @@ def _run_gemini(model: str, golden_path: Path) -> Path:
 
 
 def _run_model(model: str, golden_path: Path, *, gemini: bool) -> Path:
-    return _run_gemini(model, golden_path) if gemini else _run_ollama(model, golden_path)
+    return _run_gemini(model, golden_path) if gemini else _run_llamacpp(model, golden_path)
 
 
 def evaluate_single(model: str, golden_path: Path, *, label: str, gemini: bool) -> dict:
@@ -85,7 +84,7 @@ def evaluate_ensemble(models: list[str], golden_path: Path, *, label: str,
     golden = load_golden(golden_path, TASK)
     files: list[str] = []
     for model in models:
-        path = _run_gemini(model, golden_path) if model in gemini_models else _run_ollama(model, golden_path)
+        path = _run_gemini(model, golden_path) if model in gemini_models else _run_llamacpp(model, golden_path)
         files.append(str(path))
     agreements, review_queue = compare(TASK, files, majority_when_odd=True)
     metrics, rows = score_ensemble(TASK, agreements, review_queue, golden)
@@ -133,7 +132,6 @@ def main() -> None:
 
     if args.show_leaderboard:
         print(render_leaderboard() or "No evaluation runs yet.")
-        render_chart()
         return
 
     golden_path = Path(args.golden)
@@ -149,9 +147,7 @@ def main() -> None:
     else:
         ap.error("provide --model, or --ensemble with --models, or --show-leaderboard")
 
-    render_chart()
     print(f"\nLeaderboard: {ROOT / 'eval_results' / 'leaderboard.md'}")
-    print(f"Chart:       {ROOT / 'eval_results' / 'leaderboard.svg'}")
 
 
 if __name__ == "__main__":

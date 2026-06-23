@@ -2,12 +2,12 @@
 
 Steps:
   1. (optional) verify a CUDA GPU is present for the local models
-  2. run each local model (Ollama) over the input table
+  2. run each local llama.cpp-served model over the input table
   3. (optional) run a hosted Gemini model
   4. vote field-by-field, splitting rows into agreements and a review queue
   5. export the agreed rows to CSV
 
-Run locally without any Prefect server:  ``python pipeline.py --input examples/sample_tickets.csv``
+Run locally without any Prefect server:  ``python pipeline.py --input examples/sample_news.csv``
 """
 
 from __future__ import annotations
@@ -19,7 +19,8 @@ import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
-from typing import Callable
+from typing import Callable, cast
+from uuid import UUID
 
 from prefect import flow, get_run_logger, task
 from prefect.artifacts import (
@@ -36,16 +37,13 @@ if str(ROOT) not in sys.path:
 from config import TASK  # noqa: E402
 from ensemble.json_io import save_json  # noqa: E402
 from ensemble.voting import compare  # noqa: E402
+from models import DEFAULT_LOCAL_MODEL_NAMES, resolve_local_model  # noqa: E402
 
 MODEL_OUTPUTS_DIR = ROOT / "model_outputs"
 RESULTS_DIR = ROOT / "results"
 
-# Local models to run via Ollama. Override with --models.
-DEFAULT_LOCAL_MODELS = [
-    "qwen2.5:7b-instruct-q4_K_M",
-    "llama3.1:8b-instruct-q4_K_M",
-    "gemma2:9b-instruct-q4_K_M",
-]
+# Local llama.cpp model config names from models.py. Override with --models.
+DEFAULT_LOCAL_MODELS = DEFAULT_LOCAL_MODEL_NAMES
 
 _PROGRESS_RE = re.compile(r"(?i)\bprogress:\s*(\d+)\s*/\s*(\d+)\s*\(([\d.]+)%\)")
 
@@ -73,8 +71,9 @@ def check_gpu(min_vram_gb: int = 6, *, warn=None) -> None:
 
     - NVIDIA: query total VRAM via ``nvidia-smi`` and enforce ``min_vram_gb``.
     - AMD / Vulkan: accept if ``rocm-smi``, ``amd-smi`` or ``vulkaninfo`` is
-      present and healthy (on AMD + Windows, Ollama runs on the Vulkan backend).
-    - Otherwise: warn and continue — Ollama detects and uses the GPU on its own.
+      present and healthy.
+    - Otherwise: warn and continue — the configured llama.cpp server may still
+      be remote or already running with GPU acceleration.
       Raises only on a *confirmed* shortfall (an NVIDIA GPU below the VRAM floor).
 
     Use ``--no-require-gpu`` to skip this guard entirely.
@@ -107,10 +106,10 @@ def check_gpu(min_vram_gb: int = 6, *, warn=None) -> None:
         except FileNotFoundError:
             continue
 
-    # No vendor tool to inspect. Don't block: Ollama still places the model on an
-    # AMD/NVIDIA/Apple GPU if one is present.
+    # No vendor tool to inspect. Don't block: the configured llama.cpp server may
+    # be remote or already running with GPU acceleration.
     warn("No GPU tool found (nvidia-smi / rocm-smi / amd-smi / vulkaninfo). "
-         "Skipping the VRAM check — Ollama will use your GPU if it detects one. "
+         "Skipping the local VRAM check. "
          "Pass --no-require-gpu to silence this.")
 
 
@@ -118,7 +117,8 @@ def check_gpu(min_vram_gb: int = 6, *, warn=None) -> None:
 def run_local_model(model: str, input_path: str, output_dir: str,
                     progress_id, start: float, end: float) -> str:
     logger = get_run_logger()
-    cmd = [sys.executable, str(ROOT / "runners" / "ollama_runner.py"),
+    config = resolve_local_model(model)
+    cmd = [sys.executable, str(ROOT / "runners" / "llamacpp_runner.py"),
            "--input", input_path, "--model", model, "--output", output_dir]
 
     def on_line(line: str) -> None:
@@ -128,7 +128,7 @@ def run_local_model(model: str, input_path: str, output_dir: str,
                                      description=f"{model}: {pct:.0f}%")
 
     _run_subprocess(cmd, on_line, logger)
-    return str(sorted((Path(output_dir)).glob(f"{model.split(':')[0]}-*.json"),
+    return str(sorted((Path(output_dir)).glob(f"{config.result_basename}-*.json"),
                       key=lambda p: p.stat().st_mtime)[-1])
 
 
@@ -184,29 +184,30 @@ def ensemble_workflow(
         progress=0.0, key=f"progress-{runtime_flow_run.id or 'local'}",
         description="Pipeline started.",
     )
+    progress_id = cast(UUID, progress_id)
 
     if require_gpu:
         check_gpu(warn=logger.warning)
     update_progress_artifact(progress_id, progress=5.0, description="GPU check complete.")
 
-    runs = [{"kind": "ollama", "model": m} for m in local_models]
+    runs: list[tuple[str, str]] = [("llamacpp", m) for m in local_models]
     if use_gemini:
-        runs.append({"kind": "gemini", "model": gemini_model or os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite")})
+        runs.append(("gemini", gemini_model or os.getenv("GEMINI_MODEL") or "gemini-2.5-flash-lite"))
 
     model_files: list[str] = []
     budget_start, budget_end = 5.0, 90.0
     segment = (budget_end - budget_start) / len(runs)
-    for i, r in enumerate(runs):
+    for i, (kind, model) in enumerate(runs):
         seg_start = budget_start + i * segment
         seg_end = seg_start + segment
-        if r["kind"] == "ollama":
-            path = run_local_model(r["model"], input_path, str(MODEL_OUTPUTS_DIR),
+        if kind == "llamacpp":
+            path = run_local_model(model, input_path, str(MODEL_OUTPUTS_DIR),
                                    progress_id, seg_start, seg_end)
         else:
-            path = run_gemini(r["model"], input_path, str(MODEL_OUTPUTS_DIR),
+            path = run_gemini(model, input_path, str(MODEL_OUTPUTS_DIR),
                               progress_id, seg_start, seg_end)
         model_files.append(path)
-        logger.info(f"{r['model']} -> {path}")
+        logger.info(f"{model} -> {path}")
 
     agreements, review_queue = compare(TASK, model_files, majority_when_odd=True)
     now = datetime.now()
@@ -244,7 +245,7 @@ def ensemble_workflow(
 def main() -> None:
     ap = argparse.ArgumentParser(description="Run the LLM ensemble pipeline.")
     ap.add_argument("--input", required=True, help="Path to the input .csv/.xlsx file")
-    ap.add_argument("--models", nargs="+", default=None, help="Override the local Ollama models")
+    ap.add_argument("--models", nargs="+", default=None, help="Override the local llama.cpp model config names")
     ap.add_argument("--use-gemini", action="store_true", help="Also run a hosted Gemini model")
     ap.add_argument("--gemini-model", default=None)
     ap.add_argument("--no-require-gpu", action="store_true", help="Skip the GPU check")

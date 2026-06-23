@@ -4,8 +4,8 @@ This is the ONE file you edit to adapt the ensemble to your own use case.
 Everything else (runners, voting, orchestration) is task-agnostic and reads
 from the ``TASK`` object defined at the bottom of this module.
 
-The shipped example is a **support-ticket triage** task, but the same engine
-works for sentiment analysis, content moderation, document routing, or any
+The shipped example is an **AG News topic classification** task, but the same engine
+works for support-ticket triage, sentiment analysis, content moderation, document routing, or any
 text-classification problem where you want several models to vote.
 """
 
