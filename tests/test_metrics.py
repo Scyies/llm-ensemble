@@ -44,6 +44,15 @@ def test_missing_and_errored_predictions_count_as_wrong(task):
     assert summary["exact_match"]["correct"] == 1
 
 
+def test_duplicate_prediction_ids_fail_fast(task):
+    import pytest
+
+    preds = [_pred("r1", "A", "HIGH"), _pred("r1", "B", "LOW")]
+
+    with pytest.raises(ValueError, match="Duplicate prediction id 'r1'"):
+        score_predictions(task, preds, GOLDEN)
+
+
 def test_case_insensitive_scoring(task):
     preds = [_pred("r1", "a", "high"), _pred("r2", "b", "low"), _pred("r3", "c", "low")]
     summary, _ = score_predictions(task, preds, GOLDEN)

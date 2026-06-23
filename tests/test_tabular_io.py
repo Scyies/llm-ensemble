@@ -36,3 +36,31 @@ def test_load_table_rejects_unsupported_extensions(tmp_path):
 
     with pytest.raises(ValueError, match="Unsupported input file type"):
         load_table(path)
+
+
+def test_load_csv_preserves_ids_and_na_like_text(tmp_path):
+    path = tmp_path / "input.csv"
+    path.write_text("id,text\n001,NA\n002,N/A\n003,hello\n", encoding="utf-8")
+
+    rows = load_table(path).to_dict(orient="records")
+
+    assert rows == [
+        {"id": "001", "text": "NA"},
+        {"id": "002", "text": "N/A"},
+        {"id": "003", "text": "hello"},
+    ]
+
+
+def test_load_excel_preserves_ids_and_na_like_text(tmp_path):
+    path = tmp_path / "input.xlsx"
+    pd.DataFrame(
+        {"id": ["001", "002", "003"], "text": ["NA", "N/A", "hello"]}
+    ).to_excel(path, index=False)
+
+    rows = load_table(path).to_dict(orient="records")
+
+    assert rows == [
+        {"id": "001", "text": "NA"},
+        {"id": "002", "text": "N/A"},
+        {"id": "003", "text": "hello"},
+    ]

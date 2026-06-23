@@ -48,6 +48,15 @@ DEFAULT_LOCAL_MODELS = DEFAULT_LOCAL_MODEL_NAMES
 _PROGRESS_RE = re.compile(r"(?i)\bprogress:\s*(\d+)\s*/\s*(\d+)\s*\(([\d.]+)%\)")
 
 
+def _validate_model_plan(local_models: list[str], *, use_gemini: bool) -> None:
+    count = len(local_models) + int(use_gemini)
+    if count < 2:
+        raise ValueError(
+            "Ensemble comparison requires at least two models. "
+            "Provide at least two --models, or one local model plus --use-gemini."
+        )
+
+
 def _run_subprocess(cmd: list[str], on_line: Callable[[str], None], logger) -> None:
     proc = subprocess.Popen(cmd, text=True, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, bufsize=1, env=os.environ.copy())
@@ -176,7 +185,8 @@ def ensemble_workflow(
     require_gpu: bool = True,
 ) -> dict:
     logger = get_run_logger()
-    local_models = local_models or DEFAULT_LOCAL_MODELS
+    local_models = list(DEFAULT_LOCAL_MODELS if local_models is None else local_models)
+    _validate_model_plan(local_models, use_gemini=use_gemini)
     MODEL_OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 

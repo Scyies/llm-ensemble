@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 _SEPARATOR_RE = re.compile(r"^\s*[-=_*]{3,}\s*$")
-_URL_RE = re.compile(r"^https?://", re.IGNORECASE)
+_URL_ONLY_RE = re.compile(r"^https?://\S+\s*$", re.IGNORECASE)
 _INLINE_URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
 
 
@@ -20,7 +20,7 @@ def preprocess_text(text: str | None) -> str:
     lines: list[str] = []
     for raw in str(text).splitlines():
         line = raw.strip()
-        if not line or _SEPARATOR_RE.match(line) or _URL_RE.match(line):
+        if not line or _SEPARATOR_RE.match(line) or _URL_ONLY_RE.match(line):
             continue
         line = _INLINE_URL_RE.sub("", line).strip()
         if line:

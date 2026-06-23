@@ -17,6 +17,7 @@ debug/
 *.xlsx
 *.xls
 *.xlsm
+.history
 
 # Evaluation: keep the leaderboard, drop bulky per-run detail and scratch predictions
 eval_results/runs/

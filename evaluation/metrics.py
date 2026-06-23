@@ -27,7 +27,7 @@ def score_predictions(
     """Score one model's predictions. Returns (summary_metrics, per_row_detail)."""
     id_key = task.columns.id
     fields = [f.name for f in task.vote_fields]
-    by_id = {cell_to_str(p.get(id_key, "")): p for p in predictions if isinstance(p, dict)}
+    by_id = _index_predictions(predictions, id_key)
 
     per_field = {f: {"correct": 0, "total": 0} for f in fields}
     exact_correct = 0
@@ -67,6 +67,33 @@ def score_predictions(
         "exact_match": {"correct": exact_correct, "total": n, "accuracy": _ratio(exact_correct, n)},
     }
     return summary, rows
+
+
+def _index_predictions(predictions: list[dict[str, Any]], id_key: str) -> dict[str, dict[str, Any]]:
+    by_id: dict[str, dict[str, Any]] = {}
+    positions: dict[str, int] = {}
+    duplicates: list[tuple[str, int, int]] = []
+
+    for pos, pred in enumerate(predictions, start=1):
+        if not isinstance(pred, dict):
+            continue
+        rid = cell_to_str(pred.get(id_key, ""))
+        if not rid:
+            continue
+        if rid in by_id:
+            duplicates.append((rid, positions[rid], pos))
+        else:
+            by_id[rid] = pred
+            positions[rid] = pos
+
+    if duplicates:
+        details = "; ".join(
+            f"Duplicate prediction id {rid!r} at records {first} and {again}"
+            for rid, first, again in duplicates[:10]
+        )
+        raise ValueError(f"Invalid predictions: {details}")
+
+    return by_id
 
 
 def score_ensemble(

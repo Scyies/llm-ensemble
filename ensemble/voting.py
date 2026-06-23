@@ -81,6 +81,13 @@ def compare(
 
     id_key = task.columns.id
     names = [p.stem for p in paths]
+    duplicate_names = [name for name, count in Counter(names).items() if count > 1]
+    if duplicate_names:
+        joined = ", ".join(repr(name) for name in duplicate_names)
+        raise ValueError(
+            "Model output file stems must be unique because they identify models. "
+            f"Duplicate stem(s): {joined}"
+        )
     datasets = {}
     for p in paths:
         rows = load_json(p)

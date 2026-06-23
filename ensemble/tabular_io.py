@@ -22,12 +22,12 @@ def load_table(path: str | Path, *, sheet: str | int = 0) -> pd.DataFrame:
         raise FileNotFoundError(f"Input file not found: {path}")
     suffix = path.suffix.lower()
     if suffix == ".csv":
-        return pd.read_csv(path)
+        return pd.read_csv(path, dtype=str, keep_default_na=False)
     if suffix in {".xlsx", ".xlsm"}:
-        return pd.read_excel(path, sheet_name=sheet, engine="openpyxl")
+        return pd.read_excel(path, sheet_name=sheet, engine="openpyxl", dtype=str, keep_default_na=False)
     if suffix == ".xls":
         try:
-            return pd.read_excel(path, sheet_name=sheet, engine="xlrd")
+            return pd.read_excel(path, sheet_name=sheet, engine="xlrd", dtype=str, keep_default_na=False)
         except ImportError as exc:
             raise ImportError("Reading legacy .xls files requires xlrd>=2.0.") from exc
     raise ValueError(

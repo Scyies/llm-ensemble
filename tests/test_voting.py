@@ -66,6 +66,20 @@ def test_duplicate_model_output_ids_fail_fast(tmp_path, task):
         compare(task, [a, b], majority_when_odd=True)
 
 
+def test_duplicate_model_output_stems_fail_fast(tmp_path, task):
+    a_dir = tmp_path / "a"
+    b_dir = tmp_path / "b"
+    a_dir.mkdir()
+    b_dir.mkdir()
+    a = save_json([make_row("r1", "A", "HIGH")], a_dir / "same.json")
+    b = save_json([make_row("r1", "B", "LOW")], b_dir / "same.json")
+
+    import pytest
+
+    with pytest.raises(ValueError, match="unique"):
+        compare(task, [a, b], majority_when_odd=True)
+
+
 def test_case_insensitive_normalization(tmp_path, task):
     a = _write(tmp_path, "m1", [make_row("r1", "a", "high")])
     b = _write(tmp_path, "m2", [make_row("r1", "A", "HIGH")])
