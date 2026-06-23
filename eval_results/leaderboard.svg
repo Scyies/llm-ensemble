@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 630 144" font-family="system-ui, sans-serif" font-size="13">
-<text x="16" y="26" font-size="15" font-weight="600">LLM ensemble — leaderboard (2 runs)</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 630 180" font-family="system-ui, sans-serif" font-size="13">
+<text x="16" y="26" font-size="15" font-weight="600">LLM ensemble — leaderboard (3 runs)</text>
 <text x="16" y="64">qwen2.5+llama3.1 · qwen2.5:7b-inst</text>
 <rect x="200" y="48" width="360" height="22" rx="4" fill="#e5e7eb"/>
 <rect x="200" y="48" width="0.0" height="22" rx="4" fill="#16a34a"/>
@@ -10,4 +10,9 @@
 <rect x="200" y="84" width="0.0" height="22" rx="4" fill="#16a34a"/>
 <text x="568" y="100" font-weight="600">0.000</text>
 <text x="208" y="100" fill="#374151" font-size="11">agreed acc</text>
+<text x="16" y="136">qwen2.5+llama3.1+gemma2 · qwen2.5:</text>
+<rect x="200" y="120" width="360" height="22" rx="4" fill="#e5e7eb"/>
+<rect x="200" y="120" width="304.6" height="22" rx="4" fill="#16a34a"/>
+<text x="568" y="136" font-weight="600">0.846</text>
+<text x="208" y="136" fill="#374151" font-size="11">agreed acc</text>
 </svg>
