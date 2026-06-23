@@ -16,7 +16,7 @@ dependencies = [
 
 [project.optional-dependencies]
 # Runtime extras, installed only when you need that capability.
-local = []                               # local llama.cpp runner uses stdlib HTTP
+local = ["llama-cpp-python>=0.3.0"]      # direct GGUF inference via llama.cpp
 gemini = ["google-generativeai>=0.8"]    # hosted Gemini runner
 orchestration = ["prefect>=3.0"]         # the Prefect pipeline
 data = ["datasets>=2.0"]                 # scripts/fetch_dataset.py

@@ -42,10 +42,10 @@ DEFAULT_GOLDEN = ROOT / "evaluation" / "golden_set.csv"
 PRED_DIR = ROOT / "eval_results" / "_predictions"
 
 
-def _run_llamacpp(model: str, golden_path: Path) -> Path:
+def _run_llamacpp(model: str, golden_path: Path, *, model_path: str | None = None) -> Path:
     from runners import llamacpp_runner
 
-    return llamacpp_runner.run(model, golden_path, PRED_DIR, retry=True)
+    return llamacpp_runner.run(model, golden_path, PRED_DIR, retry=True, model_path=model_path)
 
 
 def _run_gemini(model: str, golden_path: Path) -> Path:
@@ -57,13 +57,15 @@ def _run_gemini(model: str, golden_path: Path) -> Path:
     return gemini_runner.run(model, golden_path, PRED_DIR, api_key=api_key, basename=f"gemini-{model}")
 
 
-def _run_model(model: str, golden_path: Path, *, gemini: bool) -> Path:
-    return _run_gemini(model, golden_path) if gemini else _run_llamacpp(model, golden_path)
+def _run_model(model: str, golden_path: Path, *, gemini: bool,
+               model_path: str | None = None) -> Path:
+    return _run_gemini(model, golden_path) if gemini else _run_llamacpp(model, golden_path, model_path=model_path)
 
 
-def evaluate_single(model: str, golden_path: Path, *, label: str, gemini: bool) -> dict:
+def evaluate_single(model: str, golden_path: Path, *, label: str, gemini: bool,
+                    model_path: str | None = None) -> dict:
     golden = load_golden(golden_path, TASK)
-    predictions = load_json(_run_model(model, golden_path, gemini=gemini))
+    predictions = load_json(_run_model(model, golden_path, gemini=gemini, model_path=model_path))
     metrics, rows = score_predictions(TASK, predictions, golden)
     record = {
         "kind": "single",
@@ -122,6 +124,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="Evaluate models against a golden set.")
     ap.add_argument("--golden", default=str(DEFAULT_GOLDEN), help="Golden set CSV/Excel")
     ap.add_argument("--model", help="Single model to evaluate")
+    ap.add_argument("--model-path", default=None, help="GGUF path for a single local llama.cpp model")
     ap.add_argument("--ensemble", action="store_true", help="Evaluate the ensemble of --models")
     ap.add_argument("--models", nargs="+", help="Models for ensemble evaluation")
     ap.add_argument("--gemini", action="store_true", help="Treat --model as a Gemini model")
@@ -142,7 +145,8 @@ def main() -> None:
                                    gemini_models=args.gemini_models)
         _print_ensemble(record)
     elif args.model:
-        record = evaluate_single(args.model, golden_path, label=args.label, gemini=args.gemini)
+        record = evaluate_single(args.model, golden_path, label=args.label, gemini=args.gemini,
+                                 model_path=args.model_path)
         _print_single(record)
     else:
         ap.error("provide --model, or --ensemble with --models, or --show-leaderboard")

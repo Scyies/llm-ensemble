@@ -1,8 +1,8 @@
-"""Local llama.cpp model endpoint configuration.
+"""Local llama.cpp GGUF model configuration.
 
-Each configured model is a logical ensemble member. The runner sends requests to
-that member's OpenAI-compatible llama.cpp server endpoint and writes outputs
-under ``output_name`` so voting can identify each model's file.
+Each configured model is a logical ensemble member. The local runner loads that
+member's GGUF file directly through llama-cpp-python and writes outputs under
+``output_name`` so voting can identify each model's file.
 """
 
 from __future__ import annotations
@@ -12,26 +12,23 @@ import re
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
-from urllib.parse import urlsplit, urlunsplit
 
-DEFAULT_LLAMA_CPP_BASE_URL = "http://127.0.0.1:8080"
 PROJECT_ROOT = Path(__file__).resolve().parent
 
 
 @dataclass(frozen=True)
 class LlamaCppModelConfig:
-    """A single llama.cpp-served model used by the local ensemble."""
+    """A single GGUF-backed llama.cpp model used by the local ensemble."""
 
     name: str
-    model: str = ""
+    model_path: str = ""
+    model_path_env: str = ""
     output_name: str = ""
-    base_url: str = ""
-    base_url_env: str = ""
-    timeout_s: int = 120
-
-    @property
-    def api_model(self) -> str:
-        return self.model or self.name
+    n_ctx: int = 4096
+    n_gpu_layers: int = -1
+    n_threads: int | None = None
+    chat_format: str | None = None
+    verbose: bool = False
 
     @property
     def result_basename(self) -> str:
@@ -61,57 +58,68 @@ def _getenv(key: str) -> str | None:
     return os.getenv(key) or _read_env_file().get(key)
 
 
-def normalize_base_url(raw: str | None) -> str:
-    """Normalize a llama.cpp base URL for client connections."""
-    host = (raw or "").strip() or DEFAULT_LLAMA_CPP_BASE_URL
-    if "://" not in host:
-        host = "http://" + host
-    parts = urlsplit(host)
-    hostname = parts.hostname or "127.0.0.1"
-    if hostname in ("0.0.0.0", "localhost"):
-        hostname = "127.0.0.1"
-    netloc = hostname
-    if parts.port:
-        netloc = f"{netloc}:{parts.port}"
-    elif not parts.netloc:
-        netloc = f"{netloc}:8080"
-    return urlunsplit((parts.scheme or "http", netloc, parts.path.rstrip("/"), "", ""))
+def _env_int(key: str) -> int | None:
+    raw = _getenv(key)
+    if raw is None or raw == "":
+        return None
+    return int(raw)
 
 
-def resolve_base_url(config: LlamaCppModelConfig) -> str:
-    """Resolve per-model env override, global env fallback, then config default."""
-    env_key = config.base_url_env or f"LLAMACPP_{_env_suffix(config.name)}_BASE_URL"
-    raw = _getenv(env_key) or config.base_url or _getenv("LLAMACPP_BASE_URL")
-    return normalize_base_url(raw)
+def resolve_model_path(config: LlamaCppModelConfig) -> Path:
+    """Resolve per-model env override, global env fallback, then config path."""
+    env_key = config.model_path_env or f"LLAMACPP_{_env_suffix(config.name)}_MODEL_PATH"
+    raw = _getenv(env_key) or config.model_path or _getenv("LLAMACPP_MODEL_PATH")
+    if not raw:
+        raise ValueError(
+            f"No GGUF path configured for {config.name}. Set {env_key}, "
+            "LLAMACPP_MODEL_PATH, or pass --model-path."
+        )
+    path = Path(raw).expanduser()
+    if not path.is_absolute():
+        path = PROJECT_ROOT / path
+    return path
+
+
+def resolve_runtime(config: LlamaCppModelConfig) -> LlamaCppModelConfig:
+    """Apply optional global runtime env overrides."""
+    n_gpu_layers = _env_int("LLAMACPP_N_GPU_LAYERS")
+    return replace(
+        config,
+        n_ctx=_env_int("LLAMACPP_N_CTX") or config.n_ctx,
+        n_gpu_layers=n_gpu_layers if n_gpu_layers is not None else config.n_gpu_layers,
+        n_threads=_env_int("LLAMACPP_N_THREADS") or config.n_threads,
+    )
 
 
 LOCAL_MODELS: dict[str, LlamaCppModelConfig] = {
     "qwen2.5": LlamaCppModelConfig(
         name="qwen2.5",
-        model="qwen2.5-7b-instruct-q4_K_M",
         output_name="qwen2.5",
-        base_url_env="LLAMACPP_QWEN_BASE_URL",
+        model_path_env="LLAMACPP_QWEN_MODEL_PATH",
     ),
     "llama3.1": LlamaCppModelConfig(
         name="llama3.1",
-        model="llama3.1-8b-instruct-q4_K_M",
         output_name="llama3.1",
-        base_url_env="LLAMACPP_LLAMA31_BASE_URL",
+        model_path_env="LLAMACPP_LLAMA31_MODEL_PATH",
     ),
     "gemma2": LlamaCppModelConfig(
         name="gemma2",
-        model="gemma2-9b-instruct-q4_K_M",
         output_name="gemma2",
-        base_url_env="LLAMACPP_GEMMA2_BASE_URL",
+        model_path_env="LLAMACPP_GEMMA2_MODEL_PATH",
+    ),
+    "gemma-4-e4b": LlamaCppModelConfig(
+        name="gemma-4-e4b",
+        output_name="gemma-4-e4b",
+        model_path_env="LLAMACPP_GEMMA4_E4B_MODEL_PATH",
     ),
 }
 
 DEFAULT_LOCAL_MODEL_NAMES = ["qwen2.5", "llama3.1", "gemma2"]
 
 
-def resolve_local_model(name: str, *, base_url: str | None = None) -> LlamaCppModelConfig:
-    """Return a configured local model, or an ad hoc model using the default endpoint."""
-    config = LOCAL_MODELS.get(name) or LlamaCppModelConfig(name=name, model=name)
-    if base_url:
-        return replace(config, base_url=base_url, base_url_env="")
-    return config
+def resolve_local_model(name: str, *, model_path: str | None = None) -> LlamaCppModelConfig:
+    """Return a configured local model, or an ad hoc model using env/CLI path."""
+    config = LOCAL_MODELS.get(name) or LlamaCppModelConfig(name=name)
+    if model_path:
+        config = replace(config, model_path=model_path, model_path_env="")
+    return resolve_runtime(config)

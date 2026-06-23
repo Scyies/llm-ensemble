@@ -51,7 +51,7 @@ high confidence (ship it), disagreement = low confidence (a human looks at it).
 
 ## Features
 
-- **Pluggable models** — local llama.cpp endpoints from [`models.py`](models.py), plus optional Gemini.
+- **Pluggable models** — local GGUF files from [`models.py`](models.py), plus optional Gemini.
 - **Field-by-field voting** — unanimous by default, strict majority when the model count is odd.
 - **Human-in-the-loop** — disagreements and model errors land in a review queue instead of being silently guessed.
 - **Resilient JSON parsing** — handles fenced code blocks, trailing commas, and chatty models that wrap JSON in prose.
@@ -65,7 +65,7 @@ high confidence (ship it), disagreement = low confidence (a human looks at it).
 
 ```
 config.py                 # task SCHEMA: columns + fields + allowed values
-models.py                 # local llama.cpp model endpoint config
+models.py                 # local GGUF model config
 prompts.py                # task PROMPTS: system + instruction, per model
 pipeline.py               # Prefect flow: run models → vote → export
 evaluate.py               # benchmark models / prompts against a golden set
@@ -83,7 +83,7 @@ evaluation/
   golden_set.csv          # labeled reference set (small, offline)
 scripts/fetch_dataset.py  # download the full AG News benchmark from Hugging Face
 examples/sample_news.csv
-Dockerfile / docker-compose.yml   # containerized orchestrator (talks to host llama.cpp)
+Dockerfile / docker-compose.yml   # containerized orchestrator + local GGUF inference
 tests/                    # voting, parsing, metrics, prompts (no model needed)
 ```
 
@@ -94,26 +94,21 @@ tests/                    # voting, parsing, metrics, prompts (no model needed)
 ```powershell
 pip install -r requirements.txt
 
-# Start the llama.cpp servers for the configured local models.
-# Replace paths with the GGUF files you want to benchmark.
-llama-server -m models/qwen2.5-7b-instruct-q4_K_M.gguf --port 8081
-llama-server -m models/llama3.1-8b-instruct-q4_K_M.gguf --port 8082
-llama-server -m models/gemma2-9b-instruct-q4_K_M.gguf --port 8083
-
-# Point the model config at those servers.
+# Point the model config at your GGUF files.
 # You can also copy .env.example to .env and edit the LLAMACPP_* values there.
-$env:LLAMACPP_QWEN_BASE_URL = "http://127.0.0.1:8081"
-$env:LLAMACPP_LLAMA31_BASE_URL = "http://127.0.0.1:8082"
-$env:LLAMACPP_GEMMA2_BASE_URL = "http://127.0.0.1:8083"
+$env:LLAMACPP_QWEN_MODEL_PATH = "models/qwen2.5-7b-instruct-q4_K_M.gguf"
+$env:LLAMACPP_LLAMA31_MODEL_PATH = "models/llama3.1-8b-instruct-q4_K_M.gguf"
+$env:LLAMACPP_GEMMA2_MODEL_PATH = "models/gemma2-9b-instruct-q4_K_M.gguf"
 
 # Run the whole pipeline on the bundled example
 python pipeline.py --input examples/sample_news.csv
 ```
 
 GPUs are auto-detected across vendors — **NVIDIA** (CUDA), **AMD** (ROCm or the
-Vulkan backend, the usual path on Windows), and **Apple** (Metal). Start
-`llama-server` with the GPU/offload flags appropriate for your machine. No GPU?
-Add `--no-require-gpu` (small models run on CPU, just slower).
+Vulkan backend, the usual path on Windows), and **Apple** (Metal). Runtime
+offload is controlled with `LLAMACPP_N_GPU_LAYERS` (default `-1`). No GPU? Add
+`--no-require-gpu` and set `LLAMACPP_N_GPU_LAYERS=0` (small models run on CPU,
+just slower).
 
 Want the Gemini tie-breaker too? Copy `.env.example` to `.env`, set
 `GEMINI_API_KEY`, then:
@@ -135,32 +130,28 @@ prefect server start          # then open http://127.0.0.1:4200
 ### Run a single model
 
 ```bash
-python runners/llamacpp_runner.py --input examples/sample_news.csv --model qwen2.5
+python runners/llamacpp_runner.py --input examples/sample_news.csv --model qwen2.5 --model-path models/qwen2.5-7b-instruct-q4_K_M.gguf
 python runners/gemini_runner.py --input examples/sample_news.csv
 ```
 
 ### Local model config
 
 Local ensemble members are configured in [`models.py`](models.py). Each entry
-has a logical name (`qwen2.5`), the `model` value sent to llama.cpp's
-OpenAI-compatible API, an output basename, and an endpoint env var. To add a
-new local model, add a `LlamaCppModelConfig`, include its name in
-`DEFAULT_LOCAL_MODEL_NAMES`, and point its `LLAMACPP_*_BASE_URL` at a running
-`llama-server`.
+has a logical name (`qwen2.5`), a GGUF path env var, an output basename, and
+runtime options such as context length and GPU layer offload. To add a new local
+model, add a `LlamaCppModelConfig`, include its name in
+`DEFAULT_LOCAL_MODEL_NAMES`, and point its `LLAMACPP_*_MODEL_PATH` at a GGUF
+file.
 
 ---
 
 ## Docker
 
-The container runs the **orchestrator only** and calls llama.cpp servers over
-HTTP — so it stays small and CPU-only, while the GPU work stays with
-`llama-server` on the host.
+The container runs the orchestrator and local GGUF inference directly. Mount
+your model files into `/app/models`, or set the `LLAMACPP_*_MODEL_PATH` values
+to the mounted locations.
 
 ```bash
-# 1. llama.cpp servers run on the host (keeps native GPU access)
-llama-server -m models/qwen2.5-7b-instruct-q4_K_M.gguf --port 8081
-
-# 2. Build + run the orchestrator; it reaches host llama.cpp via host.docker.internal
 docker compose run --rm ensemble
 # ...or any other entrypoint:
 docker compose run --rm ensemble evaluate.py --show-leaderboard
@@ -170,15 +161,12 @@ Plain Docker without compose:
 
 ```bash
 docker build -t llm-ensemble .
-docker run --rm --add-host=host.docker.internal:host-gateway \
-  -e LLAMACPP_BASE_URL=http://host.docker.internal:8080 \
+docker run --rm \
+  -e LLAMACPP_QWEN_MODEL_PATH=models/qwen2.5-7b-instruct-q4_K_M.gguf \
+  -v "$PWD/models:/app/models" \
   -v "$PWD/results:/app/results" \
   llm-ensemble pipeline.py --input examples/sample_news.csv --no-require-gpu
 ```
-
-`--no-require-gpu` is used inside the container because the GPU check tools live
-on the host, not in the image — the actual inference still runs on the host
-GPU via `llama-server`.
 
 ---
 
@@ -250,7 +238,7 @@ python scripts/fetch_dataset.py --n 200      # writes evaluation/golden_set.csv
 
 ```bash
 # Score a single model against the golden set
-python evaluate.py --model qwen2.5
+python evaluate.py --model qwen2.5 --model-path models/qwen2.5-7b-instruct-q4_K_M.gguf
 
 # Tag a prompt experiment so it shows up labeled in the leaderboard
 python evaluate.py --model qwen2.5 --label "v2-stricter-prompt"

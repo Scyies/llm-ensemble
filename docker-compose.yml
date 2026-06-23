@@ -1,34 +1,27 @@
-# Run the ensemble orchestrator in a container, talking to llama.cpp servers on
-# the HOST.
+# Run the ensemble orchestrator with local GGUF files mounted into the container.
 #
-# Example host-side servers:
-#   llama-server -m models/qwen2.5-7b-instruct-q4_K_M.gguf --port 8081
-#   llama-server -m models/llama3.1-8b-instruct-q4_K_M.gguf --port 8082
-#   llama-server -m models/gemma2-9b-instruct-q4_K_M.gguf --port 8083
-#
-# Then:
+# Put or symlink GGUF files under ./models, then:
 #   docker compose run --rm ensemble
-#   docker compose run --rm ensemble evaluate.py --show-leaderboard
-#
-# `extra_hosts` makes host.docker.internal resolve on Linux too.
+#   docker compose run --rm ensemble evaluate.py --model gemma-4-e4b
 
 services:
   ensemble:
     build: .
     image: llm-ensemble
     environment:
-      # Per-model endpoints from models.py.
-      LLAMACPP_QWEN_BASE_URL: "http://host.docker.internal:8081"
-      LLAMACPP_LLAMA31_BASE_URL: "http://host.docker.internal:8082"
-      LLAMACPP_GEMMA2_BASE_URL: "http://host.docker.internal:8083"
+      LLAMACPP_QWEN_MODEL_PATH: "models/qwen2.5-7b-instruct-q4_K_M.gguf"
+      LLAMACPP_LLAMA31_MODEL_PATH: "models/llama3.1-8b-instruct-q4_K_M.gguf"
+      LLAMACPP_GEMMA2_MODEL_PATH: "models/gemma2-9b-instruct-q4_K_M.gguf"
+      LLAMACPP_GEMMA4_E4B_MODEL_PATH: "models/gemma-4-E4B-it-Q4_K_M.gguf"
+      LLAMACPP_N_CTX: "4096"
+      LLAMACPP_N_GPU_LAYERS: "-1"
       # GEMINI_API_KEY: "${GEMINI_API_KEY}"   # uncomment to enable --use-gemini
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
     volumes:
-      # Persist outputs and let you swap inputs without rebuilding.
+      # Persist outputs and let you swap inputs/models without rebuilding.
       - ./examples:/app/examples
       - ./evaluation:/app/evaluation
       - ./results:/app/results
       - ./model_outputs:/app/model_outputs
       - ./eval_results:/app/eval_results
+      - ./models:/app/models
     command: ["pipeline.py", "--input", "examples/sample_news.csv", "--no-require-gpu"]

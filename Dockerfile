@@ -1,15 +1,15 @@
 # App image for the LLM ensemble orchestrator.
 #
-# This container only ORCHESTRATES — it reads the input table, calls llama.cpp
-# servers over HTTP, votes, and writes results. It does NOT need a GPU itself.
-# Run llama-server on the host so it keeps native GPU access (NVIDIA / AMD /
-# Apple); the container reaches it via LLAMACPP_*_BASE_URL.
+# This image runs the orchestrator and local GGUF inference directly via
+# llama-cpp-python. Mount model files into /app/models or configure
+# LLAMACPP_*_MODEL_PATH.
 FROM python:3.11-slim
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
-    LLAMACPP_BASE_URL=http://host.docker.internal:8080
+    LLAMACPP_N_CTX=4096 \
+    LLAMACPP_N_GPU_LAYERS=-1
 
 WORKDIR /app
 

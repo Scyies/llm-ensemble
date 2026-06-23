@@ -3,8 +3,10 @@ pandas>=2.0
 openpyxl>=3.1
 prefect>=3.0
 
-# Local models are served by llama.cpp's OpenAI-compatible HTTP server.
-# No Python client dependency is required.
+# Local GGUF inference via llama.cpp
+# Prebuilt Vulkan wheels avoid long native builds on Windows/Linux.
+--extra-index-url https://abetlen.github.io/llama-cpp-python/whl/vulkan
+llama-cpp-python>=0.3.0
 
 # Hosted model (optional — only needed for --use-gemini)
 google-generativeai>=0.8

@@ -8,22 +8,53 @@ from models import LlamaCppModelConfig
 from runners import llamacpp_runner
 
 
-def test_chat_completion_posts_openai_compatible_payload(monkeypatch):
+class FakeLlama:
+    def __init__(self, content='{"topic":"WORLD"}'):
+        self.content = content
+        self.calls = []
+
+    def create_chat_completion(self, **kwargs):
+        self.calls.append(kwargs)
+        return {"choices": [{"message": {"content": self.content}}]}
+
+
+def test_load_llama_uses_resolved_gguf_path(monkeypatch, tmp_path):
+    model_path = tmp_path / "model.gguf"
+    model_path.write_bytes(b"gguf")
     calls = []
 
-    def fake_request_json(method, url, *, payload=None, timeout_s=120):
-        calls.append((method, url, payload, timeout_s))
-        return {"choices": [{"message": {"content": '{"topic":"WORLD"}'}}]}
+    class StubLlama:
+        def __init__(self, **kwargs):
+            calls.append(kwargs)
 
-    monkeypatch.setattr(llamacpp_runner, "_request_json", fake_request_json)
+    monkeypatch.setitem(sys.modules, "llama_cpp", type("M", (), {"Llama": StubLlama}))
     config = LlamaCppModelConfig(
         name="demo",
-        model="demo.gguf",
-        base_url="http://example.test:8081/v1",
-        timeout_s=7,
+        model_path=str(model_path),
+        n_ctx=2048,
+        n_gpu_layers=12,
+        n_threads=4,
+        chat_format="gemma",
     )
 
+    llamacpp_runner._load_llama(config)
+
+    assert calls == [{
+        "model_path": str(model_path),
+        "n_ctx": 2048,
+        "n_gpu_layers": 12,
+        "verbose": False,
+        "n_threads": 4,
+        "chat_format": "gemma",
+    }]
+
+
+def test_chat_completion_calls_llama_with_json_response_format():
+    llm = FakeLlama()
+    config = LlamaCppModelConfig(name="demo", model_path="model.gguf")
+
     raw = llamacpp_runner._chat_completion(
+        llm,
         config,
         "Markets rallied.",
         "row-1",
@@ -32,26 +63,22 @@ def test_chat_completion_posts_openai_compatible_payload(monkeypatch):
     )
 
     assert raw == '{"topic":"WORLD"}'
-    method, url, payload, timeout_s = calls[0]
-    assert method == "POST"
-    assert url == "http://example.test:8081/v1/chat/completions"
-    assert timeout_s == 7
-    assert payload["model"] == "demo.gguf"
+    payload = llm.calls[0]
     assert payload["stream"] is False
     assert payload["response_format"] == {"type": "json_object"}
     assert [m["role"] for m in payload["messages"]] == ["system", "user"]
     assert "Markets rallied." in payload["messages"][1]["content"]
 
 
-def test_call_model_returns_error_for_missing_chat_content(monkeypatch):
-    monkeypatch.setattr(
-        llamacpp_runner,
-        "_request_json",
-        lambda *args, **kwargs: {"choices": [{"message": {}}]},
-    )
-    config = LlamaCppModelConfig(name="demo", base_url="http://example.test:8081")
+def test_call_model_returns_error_for_missing_chat_content():
+    class BadLlama:
+        def create_chat_completion(self, **kwargs):
+            return {"choices": [{"message": {}}]}
+
+    config = LlamaCppModelConfig(name="demo", model_path="model.gguf")
 
     record = llamacpp_runner._call_model(
+        BadLlama(),
         config,
         "text",
         "row-1",
@@ -63,12 +90,14 @@ def test_call_model_returns_error_for_missing_chat_content(monkeypatch):
 
 
 def test_run_writes_validated_results_from_configured_model(monkeypatch, tmp_path):
+    model_path = tmp_path / "model.gguf"
+    model_path.write_bytes(b"gguf")
     input_path = tmp_path / "input.csv"
     input_path.write_text("id,text\nrow-1,Markets rallied.\n", encoding="utf-8")
 
-    monkeypatch.setattr(llamacpp_runner, "check_llamacpp", lambda config: None)
+    monkeypatch.setattr(llamacpp_runner, "_load_llama", lambda config: object())
 
-    def fake_call_model(config, text, row_id, *, temperature, top_p):
+    def fake_call_model(llm, config, text, row_id, *, temperature, top_p):
         assert config.name == "qwen2.5"
         assert row_id == "row-1"
         assert text == "Markets rallied."
@@ -76,7 +105,13 @@ def test_run_writes_validated_results_from_configured_model(monkeypatch, tmp_pat
 
     monkeypatch.setattr(llamacpp_runner, "_call_model", fake_call_model)
 
-    out = llamacpp_runner.run("qwen2.5", input_path, tmp_path, retry=False)
+    out = llamacpp_runner.run(
+        "qwen2.5",
+        input_path,
+        tmp_path,
+        retry=False,
+        model_path=str(model_path),
+    )
 
     assert out.name.startswith("qwen2.5-")
     data = json.loads(out.read_text(encoding="utf-8"))
@@ -84,18 +119,26 @@ def test_run_writes_validated_results_from_configured_model(monkeypatch, tmp_pat
 
 
 def test_run_retries_invalid_model_output(monkeypatch, tmp_path):
+    model_path = tmp_path / "model.gguf"
+    model_path.write_bytes(b"gguf")
     input_path = tmp_path / "input.csv"
     input_path.write_text("id,text\nrow-1,Markets rallied.\n", encoding="utf-8")
     responses = iter([{"topic": "NOT_A_TOPIC"}, {"topic": "BUSINESS"}])
 
-    monkeypatch.setattr(llamacpp_runner, "check_llamacpp", lambda config: None)
+    monkeypatch.setattr(llamacpp_runner, "_load_llama", lambda config: object())
     monkeypatch.setattr(
         llamacpp_runner,
         "_call_model",
         lambda *args, **kwargs: next(responses),
     )
 
-    out = llamacpp_runner.run("qwen2.5", input_path, tmp_path, retry=True)
+    out = llamacpp_runner.run(
+        "qwen2.5",
+        input_path,
+        tmp_path,
+        retry=True,
+        model_path=str(model_path),
+    )
 
     data = json.loads(out.read_text(encoding="utf-8"))
     assert data[0]["topic"] == "BUSINESS"
