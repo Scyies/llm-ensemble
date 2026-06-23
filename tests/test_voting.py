@@ -56,6 +56,16 @@ def test_model_error_forces_review(tmp_path, task):
     assert review[0]["any_error"] is True
 
 
+def test_duplicate_model_output_ids_fail_fast(tmp_path, task):
+    a = _write(tmp_path, "m1", [make_row("r1", "A", "HIGH"), make_row("r1", "B", "LOW")])
+    b = _write(tmp_path, "m2", [make_row("r1", "A", "HIGH")])
+
+    import pytest
+
+    with pytest.raises(ValueError, match="Duplicate row id 'r1'"):
+        compare(task, [a, b], majority_when_odd=True)
+
+
 def test_case_insensitive_normalization(tmp_path, task):
     a = _write(tmp_path, "m1", [make_row("r1", "a", "high")])
     b = _write(tmp_path, "m2", [make_row("r1", "A", "HIGH")])

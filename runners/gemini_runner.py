@@ -21,16 +21,18 @@ from config import TASK  # noqa: E402
 from ensemble.json_io import parse_json_object, save_results  # noqa: E402
 from ensemble.preprocess import preprocess_text  # noqa: E402
 from ensemble.tabular_io import (  # noqa: E402
+    cell_to_str,
     load_table,
     resolve_column,
     truncate,
     try_resolve_column,
+    validate_required_rows,
 )
-from ensemble.validation import validate_record  # noqa: E402
+from ensemble.validation import needs_retry, validate_record  # noqa: E402
 from prompts import build_messages  # noqa: E402
 
-KEEP_START: int | None = 1500
-KEEP_END: int | None = 1500
+KEEP_START: int | None = 4500
+KEEP_END: int | None = 4500
 PROGRESS_EVERY = int(os.getenv("PROGRESS_EVERY", "50"))
 MAX_RETRIES = 3
 DEFAULT_OUTPUT_DIR = PROJECT_ROOT / "model_outputs"
@@ -107,6 +109,7 @@ def run(model: str, input_path: str | Path, output_dir: str | Path,
     df = load_table(input_path, sheet=sheet)
     text_col = resolve_column(df, TASK.columns.text, TASK.columns.aliases.get("text", ()))
     id_col = resolve_column(df, TASK.columns.id, TASK.columns.aliases.get("id", ()))
+    validate_required_rows(df, id_col=id_col, text_col=text_col)
     preserve_cols = {
         col: try_resolve_column(df, col, TASK.columns.aliases.get(col, ()))
         for col in TASK.columns.preserve
@@ -116,13 +119,17 @@ def run(model: str, input_path: str | Path, output_dir: str | Path,
     print(f"Processing {total} rows with Gemini ({model})...")
     results: list[dict] = []
     for idx, (_, row) in enumerate(df.iterrows(), start=1):
-        row_id = str(row[id_col]).strip()
-        text = truncate(preprocess_text(row[text_col]), KEEP_START, KEEP_END)
+        row_id = cell_to_str(row[id_col])
+        text = truncate(preprocess_text(cell_to_str(row[text_col])), KEEP_START, KEEP_END)
         preserved = {
-            col: ("" if src is None else str(row[src]).strip())
+            col: ("" if src is None else cell_to_str(row[src]))
             for col, src in preserve_cols.items()
         }
-        record, _flags = validate_record(TASK, runner.classify(text, row_id))
+        record, flags = validate_record(TASK, runner.classify(text, row_id))
+        if needs_retry(record, flags):
+            retried, retry_flags = validate_record(TASK, runner.classify(text, row_id))
+            if not needs_retry(retried, retry_flags):
+                record = retried
         results.append(_enrich(record, row_id=row_id, preserved=preserved, text_used=text))
         if idx == 1 or idx == total or (PROGRESS_EVERY and idx % PROGRESS_EVERY == 0):
             print(f"PROGRESS: {idx}/{total} ({idx / total * 100:.1f}%)")

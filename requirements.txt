@@ -1,6 +1,7 @@
 # Core
 pandas>=2.0
 openpyxl>=3.1
+xlrd>=2.0
 prefect>=3.0
 
 # Local GGUF inference via llama.cpp

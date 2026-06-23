@@ -11,7 +11,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from config import TaskConfig
-from ensemble.tabular_io import load_table, resolve_column, try_resolve_column
+from ensemble.tabular_io import cell_to_str, load_table, resolve_column, try_resolve_column
 
 
 def load_golden(path: str | Path, task: TaskConfig) -> dict[str, dict[str, str]]:
@@ -25,9 +25,21 @@ def load_golden(path: str | Path, task: TaskConfig) -> dict[str, dict[str, str]]
         raise ValueError(f"Golden set {path} is missing expected columns: {missing}")
 
     golden: dict[str, dict[str, str]] = {}
-    for _, row in df.iterrows():
-        rid = str(row[id_col]).strip()
+    errors: list[str] = []
+    for row_number, (_, row) in enumerate(df.iterrows(), start=2):
+        rid = cell_to_str(row[id_col])
         if not rid:
+            errors.append(f"missing id at row {row_number}")
             continue
-        golden[rid] = {name: str(row[col]).strip() for name, col in field_cols.items()}
+        if rid in golden:
+            errors.append(f"duplicate id {rid!r} at row {row_number}")
+            continue
+        expected = {name: cell_to_str(row[col]) for name, col in field_cols.items()}
+        missing_expected = [name for name, value in expected.items() if not value]
+        if missing_expected:
+            errors.append(f"missing expected {missing_expected} at row {row_number}")
+            continue
+        golden[rid] = expected
+    if errors:
+        raise ValueError(f"Golden set {path} has invalid rows: " + "; ".join(errors[:10]))
     return golden

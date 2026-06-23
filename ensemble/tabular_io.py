@@ -20,9 +20,20 @@ def load_table(path: str | Path, *, sheet: str | int = 0) -> pd.DataFrame:
     path = Path(path)
     if not path.exists():
         raise FileNotFoundError(f"Input file not found: {path}")
-    if path.suffix.lower() == ".csv":
+    suffix = path.suffix.lower()
+    if suffix == ".csv":
         return pd.read_csv(path)
-    return pd.read_excel(path, sheet_name=sheet, engine="openpyxl")
+    if suffix in {".xlsx", ".xlsm"}:
+        return pd.read_excel(path, sheet_name=sheet, engine="openpyxl")
+    if suffix == ".xls":
+        try:
+            return pd.read_excel(path, sheet_name=sheet, engine="xlrd")
+        except ImportError as exc:
+            raise ImportError("Reading legacy .xls files requires xlrd>=2.0.") from exc
+    raise ValueError(
+        f"Unsupported input file type {suffix or '<none>'!r}. "
+        "Use .csv, .xlsx, .xlsm, or .xls."
+    )
 
 
 def resolve_column(df: pd.DataFrame, name: str, aliases: Iterable[str] = ()) -> str:
@@ -44,6 +55,62 @@ def try_resolve_column(df: pd.DataFrame, name: str, aliases: Iterable[str] = ())
         return resolve_column(df, name, aliases)
     except ValueError:
         return None
+
+
+def _is_missing(value: object) -> bool:
+    if value is None:
+        return True
+    try:
+        return bool(pd.isna(value))
+    except (TypeError, ValueError):
+        return False
+
+
+def cell_to_str(value: object) -> str:
+    """Convert a scalar table cell to clean text, treating pandas missing values as blank."""
+    if _is_missing(value):
+        return ""
+    return str(value).strip()
+
+
+def _format_rows(rows: list[int]) -> str:
+    return ", ".join(str(row) for row in rows[:10]) + ("..." if len(rows) > 10 else "")
+
+
+def validate_required_rows(df: pd.DataFrame, *, id_col: str, text_col: str) -> None:
+    """Fail fast when required input rows cannot be safely tracked or classified."""
+    missing_ids: list[int] = []
+    empty_text: list[int] = []
+    seen: dict[str, int] = {}
+    duplicates: list[tuple[str, int, int]] = []
+
+    for row_number, (_, row) in enumerate(df.iterrows(), start=2):
+        rid = cell_to_str(row[id_col])
+        if not rid:
+            missing_ids.append(row_number)
+        elif rid in seen:
+            duplicates.append((rid, seen[rid], row_number))
+        else:
+            seen[rid] = row_number
+
+        if not cell_to_str(row[text_col]):
+            empty_text.append(row_number)
+
+    errors: list[str] = []
+    if missing_ids:
+        errors.append(f"missing id at rows {_format_rows(missing_ids)}")
+    if duplicates:
+        errors.extend(
+            f"duplicate id {rid!r} at rows {first} and {again}"
+            for rid, first, again in duplicates[:10]
+        )
+        if len(duplicates) > 10:
+            errors.append("additional duplicate ids omitted")
+    if empty_text:
+        errors.append(f"empty text at rows {_format_rows(empty_text)}")
+
+    if errors:
+        raise ValueError("Input table has invalid required fields: " + "; ".join(errors))
 
 
 def truncate(text: str, keep_start: int | None, keep_end: int | None, ellipsis: str = " ... ") -> str:

@@ -16,17 +16,35 @@ from typing import Any
 
 from config import TaskConfig
 from ensemble.json_io import load_json
+from ensemble.tabular_io import cell_to_str
 from ensemble.validation import normalize_field
 
 
-def _index_by_id(rows: list[dict[str, Any]], id_key: str) -> dict[str, dict[str, Any]]:
+def _index_by_id(rows: list[Any], id_key: str, source: str) -> dict[str, dict[str, Any]]:
     index: dict[str, dict[str, Any]] = {}
-    for row in rows:
+    positions: dict[str, int] = {}
+    missing: list[int] = []
+    duplicates: list[tuple[str, int, int]] = []
+    for pos, row in enumerate(rows, start=1):
         if not isinstance(row, dict):
             continue
-        rid = str(row.get(id_key, "") or "").strip()
-        if rid:
-            index.setdefault(rid, row)  # first occurrence wins
+        rid = cell_to_str(row.get(id_key, ""))
+        if not rid:
+            missing.append(pos)
+        elif rid in index:
+            duplicates.append((rid, positions[rid], pos))
+        else:
+            index[rid] = row
+            positions[rid] = pos
+    if missing or duplicates:
+        details: list[str] = []
+        if missing:
+            details.append(f"missing row id at records {', '.join(map(str, missing[:10]))}")
+        details.extend(
+            f"Duplicate row id {rid!r} at records {first} and {again}"
+            for rid, first, again in duplicates[:10]
+        )
+        raise ValueError(f"Invalid model output {source}: " + "; ".join(details))
     return index
 
 
@@ -63,7 +81,12 @@ def compare(
 
     id_key = task.columns.id
     names = [p.stem for p in paths]
-    datasets = {p.stem: _index_by_id(load_json(p), id_key) for p in paths}
+    datasets = {}
+    for p in paths:
+        rows = load_json(p)
+        if not isinstance(rows, list):
+            raise ValueError(f"Invalid model output {p}: expected a JSON list.")
+        datasets[p.stem] = _index_by_id(rows, id_key, str(p))
 
     all_ids: set[str] = set()
     for index in datasets.values():

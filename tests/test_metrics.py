@@ -61,3 +61,26 @@ def test_ensemble_coverage_and_precision(task):
     assert summary["review_rate"] == round(1 / 3, 4)
     assert summary["agreed_accuracy"] == 0.5   # r1 right, r2 wrong
     assert len(rows) == 2
+
+
+def test_ensemble_metrics_ignore_ids_outside_golden_set(task):
+    agreements = [
+        {"row_id": "r1", "agreed_values": {"label": "A", "severity": "HIGH"}},
+        {"row_id": "not-in-golden", "agreed_values": {"label": "A", "severity": "HIGH"}},
+    ]
+    review = [{"row_id": "also-not-in-golden"}]
+
+    summary, rows = score_ensemble(task, agreements, review, {"r1": GOLDEN["r1"]})
+
+    assert summary["agreed"] == 1
+    assert summary["coverage"] == 1.0
+    assert summary["review_rate"] == 0.0
+    assert summary["agreed_accuracy"] == 1.0
+    assert rows == [
+        {
+            "id": "r1",
+            "expected": GOLDEN["r1"],
+            "agreed": {"label": "A", "severity": "HIGH"},
+            "correct": True,
+        }
+    ]

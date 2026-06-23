@@ -2,3 +2,4 @@
 {"timestamp": "2026-06-23T10:57:43", "kind": "ensemble", "label": "qwen2.5+llama3.1", "model": "qwen2.5:7b-instruct-q4_K_M,llama3.1:8b-instruct-q4_K_M", "prompt_hash": "", "n": 200, "coverage": 0.0, "agreed_accuracy": 0.0, "review_rate": 1.0}
 {"timestamp": "2026-06-23T11:25:46", "kind": "ensemble", "label": "qwen2.5+llama3.1+gemma2", "model": "qwen2.5:7b-instruct-q4_K_M,llama3.1:8b-instruct-q4_K_M,gemma2:9b-instruct-q4_K_M", "prompt_hash": "", "n": 200, "coverage": 0.975, "agreed_accuracy": 0.8462, "review_rate": 0.025}
 {"timestamp": "2026-06-23T15:57:22", "kind": "single", "label": "gemma-4-e4b-q4_k_m", "model": "gemma-4-e4b", "prompt_hash": "880ea1f74f", "n": 200, "exact_match": 0.825, "acc_topic": 0.825, "errors": 0}
+{"timestamp": "2026-06-23T16:15:29", "kind": "single", "label": "gemma-4-e4b", "model": "gemma-4-e4b", "prompt_hash": "880ea1f74f", "n": 200, "exact_match": 0.825, "acc_topic": 0.825, "errors": 0}

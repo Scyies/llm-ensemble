@@ -210,14 +210,14 @@ def ensemble_workflow(
         logger.info(f"{model} -> {path}")
 
     agreements, review_queue = compare(TASK, model_files, majority_when_odd=True)
-    now = datetime.now()
-    agreements_path = RESULTS_DIR / f"agreements-{now.day}-{now.month}.json"
-    review_path = RESULTS_DIR / f"review_queue-{now.day}-{now.month}.json"
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    agreements_path = RESULTS_DIR / f"agreements-{stamp}.json"
+    review_path = RESULTS_DIR / f"review_queue-{stamp}.json"
     save_json(agreements, agreements_path)
     save_json(review_queue, review_path)
     update_progress_artifact(progress_id, progress=95.0, description="Voting complete.")
 
-    csv_path = export_agreements_csv(agreements, RESULTS_DIR / f"agreements-{now.day}-{now.month}.csv")
+    csv_path = export_agreements_csv(agreements, RESULTS_DIR / f"agreements-{stamp}.csv")
     update_progress_artifact(progress_id, progress=100.0, description="Done.")
 
     create_markdown_artifact(

@@ -78,11 +78,11 @@ def _safe_name(name: str) -> str:
 
 
 def save_results(results: list[dict], output_dir: str | Path, model_name: str) -> Path:
-    """Write a model's results to ``<output_dir>/<model>-<DD>-<MM>.json``."""
+    """Write a model's results to a unique timestamped JSON file."""
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    now = datetime.now()
-    out_path = out_dir / f"{_safe_name(model_name)}-{now.day}-{now.month}.json"
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    out_path = out_dir / f"{_safe_name(model_name)}-{stamp}.json"
     with out_path.open("w", encoding="utf-8") as f:
         json.dump(results, f, ensure_ascii=False, indent=2)
     return out_path

@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from config import TaskConfig
+from ensemble.tabular_io import cell_to_str
 from ensemble.validation import normalize_field
 
 
@@ -26,7 +27,7 @@ def score_predictions(
     """Score one model's predictions. Returns (summary_metrics, per_row_detail)."""
     id_key = task.columns.id
     fields = [f.name for f in task.vote_fields]
-    by_id = {str(p.get(id_key, "")).strip(): p for p in predictions if isinstance(p, dict)}
+    by_id = {cell_to_str(p.get(id_key, "")): p for p in predictions if isinstance(p, dict)}
 
     per_field = {f: {"correct": 0, "total": 0} for f in fields}
     exact_correct = 0
@@ -83,26 +84,32 @@ def score_ensemble(
     id_key = task.columns.id
     fields = [f.name for f in task.vote_fields]
     n = len(golden)
+    golden_ids = set(golden)
+    agreements_by_id = {
+        cell_to_str(rec.get(id_key, "")): rec
+        for rec in agreements
+        if isinstance(rec, dict) and cell_to_str(rec.get(id_key, "")) in golden_ids
+    }
 
     agreed_correct = 0
     rows: list[dict[str, Any]] = []
-    for rec in agreements:
-        rid = str(rec.get(id_key, "")).strip()
-        expected = golden.get(rid)
-        if expected is None:
+    for rid, expected in golden.items():
+        rec = agreements_by_id.get(rid)
+        if rec is None:
             continue
         agreed = rec.get("agreed_values", {})
         ok = all(_correct(task, f, expected.get(f), agreed.get(f)) for f in fields)
         agreed_correct += int(ok)
         rows.append({"id": rid, "expected": expected, "agreed": agreed, "correct": ok})
 
-    n_agreed = len(agreements)
+    n_agreed = len(agreements_by_id)
+    n_review = n - n_agreed
     summary = {
         "n": n,
         "agreed": n_agreed,
-        "review": len(review_queue),
+        "review": n_review,
         "coverage": _ratio(n_agreed, n),
-        "review_rate": _ratio(len(review_queue), n),
+        "review_rate": _ratio(n_review, n),
         "agreed_accuracy": _ratio(agreed_correct, n_agreed),
     }
     return summary, rows
