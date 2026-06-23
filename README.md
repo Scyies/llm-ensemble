@@ -143,6 +143,19 @@ model, add a `LlamaCppModelConfig`, include its name in
 `DEFAULT_LOCAL_MODEL_NAMES`, and point its `LLAMACPP_*_MODEL_PATH` at a GGUF
 file.
 
+The three default members are ordinary 4-bit (`Q4_K_M`) GGUF quants — grab them
+from Hugging Face and point each env var at the downloaded file:
+
+| Name | GGUF source (Hugging Face) | Path env var |
+| --- | --- | --- |
+| `qwen2.5` | [bartowski/Qwen2.5-7B-Instruct-GGUF](https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF) | `LLAMACPP_QWEN_MODEL_PATH` |
+| `llama3.1` | [bartowski/Meta-Llama-3.1-8B-Instruct-GGUF](https://huggingface.co/bartowski/Meta-Llama-3.1-8B-Instruct-GGUF) | `LLAMACPP_LLAMA31_MODEL_PATH` |
+| `gemma2` | [bartowski/gemma-2-9b-it-GGUF](https://huggingface.co/bartowski/gemma-2-9b-it-GGUF) | `LLAMACPP_GEMMA2_MODEL_PATH` |
+
+Any other GGUF works the same way: pick a model name, set
+`LLAMACPP_<NAME>_MODEL_PATH`, and pass it via `--models`. The ensemble needs at
+least two **distinct** members (or one local model plus `--use-gemini`).
+
 ---
 
 ## Docker

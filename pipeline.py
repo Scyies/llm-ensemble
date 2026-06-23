@@ -17,6 +17,7 @@ import os
 import re
 import subprocess
 import sys
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, cast
@@ -38,6 +39,7 @@ from config import TASK  # noqa: E402
 from ensemble.json_io import save_json  # noqa: E402
 from ensemble.voting import compare  # noqa: E402
 from models import DEFAULT_LOCAL_MODEL_NAMES, resolve_local_model, resolve_model_path  # noqa: E402
+from runners.gemini_runner import resolve_api_key  # noqa: E402
 
 MODEL_OUTPUTS_DIR = ROOT / "model_outputs"
 RESULTS_DIR = ROOT / "results"
@@ -55,12 +57,19 @@ def _validate_model_plan(local_models: list[str], *, use_gemini: bool) -> None:
             "Ensemble comparison requires at least two models. "
             "Provide at least two --models, or one local model plus --use-gemini."
         )
+    duplicates = [name for name, n in Counter(local_models).items() if n > 1]
+    if duplicates:
+        raise ValueError(
+            "Each local model can only appear once; voting needs distinct members. "
+            f"Duplicate --models: {', '.join(map(repr, duplicates))}"
+        )
 
 
 def _preflight_cli_args(local_models: list[str], *, use_gemini: bool) -> None:
     """Validate cheap CLI mistakes before Prefect starts a flow/server."""
     _validate_model_plan(local_models, use_gemini=use_gemini)
     errors: list[str] = []
+    basenames: dict[str, str] = {}
     for model in local_models:
         try:
             config = resolve_local_model(model)
@@ -68,12 +77,24 @@ def _preflight_cli_args(local_models: list[str], *, use_gemini: bool) -> None:
         except Exception as exc:
             errors.append(f"{model}: {exc}")
             continue
+        if config.result_basename in basenames:
+            errors.append(
+                f"{model}: output basename {config.result_basename!r} collides with "
+                f"{basenames[config.result_basename]!r}; set distinct output_name in models.py"
+            )
+        else:
+            basenames[config.result_basename] = model
         if not path.exists():
             errors.append(f"{model}: GGUF model file does not exist: {path}")
         elif not path.is_file():
             errors.append(f"{model}: GGUF model path is not a file: {path}")
+    if use_gemini and not resolve_api_key(None):
+        errors.append(
+            "use-gemini requested but no API key found. Set GEMINI_API_KEY or "
+            "GOOGLE_API_KEY (env or .env), or drop --use-gemini."
+        )
     if errors:
-        raise ValueError("Invalid local model config:\n- " + "\n- ".join(errors))
+        raise ValueError("Invalid model plan:\n- " + "\n- ".join(errors))
 
 
 def _run_subprocess(cmd: list[str], on_line: Callable[[str], None], logger) -> None:
@@ -118,10 +139,12 @@ def check_gpu(min_vram_gb: int = 6, *, warn=None) -> None:
             mems = [int(x) for x in proc.stdout.split() if x.strip().isdigit()]
             if mems and max(mems) >= min_vram_gb * 1024:
                 return
-            raise RuntimeError(
-                f"NVIDIA GPU found but needs >= {min_vram_gb} GB VRAM "
-                f"(found {max(mems or [0])} MiB). Use --no-require-gpu to override."
-            )
+            if mems:  # a GPU was reported, and it is genuinely below the floor
+                raise RuntimeError(
+                    f"NVIDIA GPU found but needs >= {min_vram_gb} GB VRAM "
+                    f"(found {max(mems)} MiB). Use --no-require-gpu to override."
+                )
+            # nvidia-smi ran but reported no parseable VRAM — fall through to warn.
     except FileNotFoundError:
         pass  # no NVIDIA driver — fall through to AMD / generic handling
 
