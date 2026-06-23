@@ -23,6 +23,14 @@ def test_extracts_largest_braced_span():
     assert parse_json_object(raw) == {"category": "OTHER", "priority": "LOW"}
 
 
+def test_extracts_object_with_braces_inside_string():
+    raw = 'noise {"category": "OTHER", "rationale": "literal } and { chars"} tail'
+    assert parse_json_object(raw) == {
+        "category": "OTHER",
+        "rationale": "literal } and { chars",
+    }
+
+
 def test_sanitizes_trailing_comma_and_python_literals():
     raw = '{"category": "QUESTION", "resolved": False,}'
     assert parse_json_object(raw) == {"category": "QUESTION", "resolved": False}

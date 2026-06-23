@@ -54,6 +54,7 @@ def test_model_error_forces_review(tmp_path, task):
     agreements, review = compare(task, [a, b], majority_when_odd=True)
     assert not agreements and len(review) == 1
     assert review[0]["any_error"] is True
+    assert review[0]["errors_by_model"] == {"m2-1-1": "boom"}
 
 
 def test_duplicate_model_output_ids_fail_fast(tmp_path, task):

@@ -135,6 +135,7 @@ def compare(
                 **common,
                 "differences": differences,
                 "any_error": any_error,
+                "errors_by_model": _errors_by_model(records),
                 "text_by_model": _text_by_model(task, records),
             })
         else:
@@ -170,4 +171,12 @@ def _text_by_model(task: TaskConfig, records: dict[str, dict[str, Any] | None]) 
     out: dict[str, str] = {}
     for name, rec in records.items():
         out[name] = str(rec.get(text_key, "") or "") if isinstance(rec, dict) else ""
+    return out
+
+
+def _errors_by_model(records: dict[str, dict[str, Any] | None]) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for name, rec in records.items():
+        if isinstance(rec, dict) and rec.get("error"):
+            out[name] = str(rec["error"])
     return out

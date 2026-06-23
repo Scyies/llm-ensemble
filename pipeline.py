@@ -37,7 +37,7 @@ if str(ROOT) not in sys.path:
 from config import TASK  # noqa: E402
 from ensemble.json_io import save_json  # noqa: E402
 from ensemble.voting import compare  # noqa: E402
-from models import DEFAULT_LOCAL_MODEL_NAMES, resolve_local_model  # noqa: E402
+from models import DEFAULT_LOCAL_MODEL_NAMES, resolve_local_model, resolve_model_path  # noqa: E402
 
 MODEL_OUTPUTS_DIR = ROOT / "model_outputs"
 RESULTS_DIR = ROOT / "results"
@@ -55,6 +55,25 @@ def _validate_model_plan(local_models: list[str], *, use_gemini: bool) -> None:
             "Ensemble comparison requires at least two models. "
             "Provide at least two --models, or one local model plus --use-gemini."
         )
+
+
+def _preflight_cli_args(local_models: list[str], *, use_gemini: bool) -> None:
+    """Validate cheap CLI mistakes before Prefect starts a flow/server."""
+    _validate_model_plan(local_models, use_gemini=use_gemini)
+    errors: list[str] = []
+    for model in local_models:
+        try:
+            config = resolve_local_model(model)
+            path = resolve_model_path(config)
+        except Exception as exc:
+            errors.append(f"{model}: {exc}")
+            continue
+        if not path.exists():
+            errors.append(f"{model}: GGUF model file does not exist: {path}")
+        elif not path.is_file():
+            errors.append(f"{model}: GGUF model path is not a file: {path}")
+    if errors:
+        raise ValueError("Invalid local model config:\n- " + "\n- ".join(errors))
 
 
 def _run_subprocess(cmd: list[str], on_line: Callable[[str], None], logger) -> None:
@@ -261,9 +280,15 @@ def main() -> None:
     ap.add_argument("--no-require-gpu", action="store_true", help="Skip the GPU check")
     args = ap.parse_args()
 
+    local_models = list(DEFAULT_LOCAL_MODELS if args.models is None else args.models)
+    try:
+        _preflight_cli_args(local_models, use_gemini=args.use_gemini)
+    except ValueError as exc:
+        ap.exit(2, f"error: {exc}\n")
+
     result = ensemble_workflow(
         args.input,
-        local_models=args.models,
+        local_models=local_models,
         use_gemini=args.use_gemini,
         gemini_model=args.gemini_model,
         require_gpu=not args.no_require_gpu,

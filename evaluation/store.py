@@ -33,12 +33,23 @@ def save_run(record: dict[str, Any], *, results_dir: str | Path = DEFAULT_DIR) -
     ts = record.get("timestamp") or datetime.now().isoformat(timespec="seconds")
     record.setdefault("timestamp", ts)
     fname = f"{ts.replace(':', '').replace('-', '')}_{record['kind']}_{_slug(record['label'])}.json"
-    run_path = runs_dir / fname
+    run_path = _unique_path(runs_dir / fname)
     with run_path.open("w", encoding="utf-8") as f:
         json.dump(record, f, ensure_ascii=False, indent=2)
 
     _append_leaderboard(record, results_dir)
     return run_path
+
+
+def _unique_path(path: Path) -> Path:
+    """Avoid clobbering detail files for repeated runs in the same second."""
+    if not path.exists():
+        return path
+    for i in range(2, 10_000):
+        candidate = path.with_name(f"{path.stem}-{i}{path.suffix}")
+        if not candidate.exists():
+            return candidate
+    raise RuntimeError(f"Too many duplicate run files for {path.name}")
 
 
 def _summary_row(record: dict[str, Any]) -> dict[str, Any]:

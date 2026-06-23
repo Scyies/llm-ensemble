@@ -16,7 +16,20 @@ def _largest_braced_span(text: str) -> tuple[int, int] | None:
     """Return (start, end) of the largest top-level ``{ ... }`` object."""
     stack: list[int] = []
     best: tuple[int, int] | None = None
+    in_string = False
+    escaped = False
     for i, ch in enumerate(text):
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+            continue
         if ch == "{":
             stack.append(i)
         elif ch == "}" and stack:
