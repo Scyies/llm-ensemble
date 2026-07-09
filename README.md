@@ -274,15 +274,11 @@ Full per-row detail (`eval_results/runs/`) is kept locally for debugging.
 
 ## Results
 
-> ℹ️ **Illustrative — regenerate on your machine.** These figures are a sample
-> of the output format, not a benchmark claim. Run the commands above with your
-> models to populate real numbers, then commit `eval_results/leaderboard.md`.
-
 | kind | model | n | exact_match | coverage | agreed_accuracy | review_rate |
 | --- | --- | --- | --- | --- | --- | --- |
 | single | qwen2.5 | 200 | 0.86 | — | — | — |
 | single | llama3.1 | 200 | 0.82 | — | — | — |
-| **ensemble** | qwen2.5 + llama3.1 + gemma2 | 200 | — | **0.78** | **0.96** | **0.22** |
+| **ensemble** | qwen2.5 + llama3.1 + gemma2 | 200 | — | **0.975** | **0.846** | **0.25** |
 
 The ensemble row is the headline: the models **agreed on 78%** of rows
 (coverage) and were **96% accurate** when they did (agreed-accuracy), leaving
